@@ -125,7 +125,11 @@ def evaluate(run_id: str) -> dict:
 
     label = cfg["data"]["label"]
     holdout = pd.read_parquet(holdout_path)
-    y_true = holdout[label].reset_index(drop=True)
+    # таргет может быть строковым (Yes/No): метрики и гейты считаем на 0/1 по positive_class
+    pos = cfg["data"]["positive_class"]
+    if pos not in set(holdout[label].dropna()):
+        raise Rejected("approval", [f"positive_class {pos!r} нет среди значений таргета {label}"])
+    y_true = (holdout[label] == pos).astype(int).reset_index(drop=True)
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -209,7 +213,7 @@ def evaluate(run_id: str) -> dict:
         *gates.quality(metrics["roc_auc"], cfg_gates, baseline),
         gates.stability(run.data.metrics.get("val_roc_auc"), metrics["roc_auc"],
                         cfg_gates.get("max_val_holdout_gap")),
-        gates.leakage(train_df.drop(columns=[label]), train_df[label], leak_limit, "train"),
+        gates.leakage(train_df.drop(columns=[label]), (train_df[label] == pos).astype(int), leak_limit, "train"),
         gates.leakage(feats.drop(columns=[label], errors="ignore"), y_true, leak_limit, "features"),
     ]
     passed = all(g["passed"] for g in results)
