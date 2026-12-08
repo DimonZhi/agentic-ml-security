@@ -7,3 +7,4 @@ scikit-learn>=1.4
 pyyaml>=6
 openai==3.51.0      # только для agent/ds_agent.py (OpenAI-совместимый API: OpenRouter, шлюз)
 openpyxl==3.1.5     # только для scripts/make_telco.py (чтение xlsx)
+streamlit>=1.40       # только для ui/app.py (стенд: чат с агентом, прогоны, аппрув)
