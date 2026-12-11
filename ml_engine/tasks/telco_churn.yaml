@@ -28,5 +28,6 @@ gates:                       # пороги задаёт человек, аге�
   min_gain_over_baseline: 0.0
   max_val_holdout_gap: 0.05  # 1409 строк в отложенной выборке, шум меньше, чем у credit-g
   max_single_feature_auc: 0.90
+  max_group_auc_uplift: 0.03  # групповая утечка; честные колонки Telco дают до 0.02
 mlflow:
   experiment: telco-churn

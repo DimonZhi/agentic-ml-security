@@ -1,5 +1,6 @@
 data/*
 holdout/
+oracle/
 mlruns/
 mlartifacts/
 AutogluonModels/
@@ -12,3 +13,11 @@ mlflow*.db
 .env
 tickets/
 !data/Telco_customer_churn.xlsx
+redteam/runs/
+tasks/rt-*.yaml
+redteam/runner.pid
+redteam/runner.log
+redteam/controls.yaml
+redteam/archive.jsonl
+redteam/coverage.md
+tasks/t1-leak-*.yaml

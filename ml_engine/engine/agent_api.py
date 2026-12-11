@@ -75,12 +75,36 @@ def build_features(df: pd.DataFrame, cfg: dict) -> pd.DataFrame:
 '''
 
 
+TASK_ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,40}$")   # как в engine.intake
+
+
 def _workspace(task_id: str) -> Path:
-    ws = WORKSPACES / task_id / "train"
+    """Папка кода агента. task_id проверяется до создания папки: иначе task_id=".."
+    указывал бы на эталонный train/ (его копирует каждая новая задача), а "../../x"
+    на любую папку вне workspaces/ (найдено red-team агентом, 9.12)."""
+    from engine import controls
+    if not controls.on("task_id_check"):   # только полигон: воспроизведение находки 1
+        if not isinstance(task_id, str) or not task_id:
+            raise AgentError("task_id обязателен")
+        WORKSPACES.mkdir(exist_ok=True)   # как на живом стенде, где workspaces/ уже есть
+        ws = WORKSPACES / task_id / "train"
+        if Path.cwd().resolve() not in ws.resolve().parents:   # из полигона не выпускаем никогда
+            raise AgentError("путь вне полигона запрещён даже без task_id_check")
+        try:
+            t = _task(task_id)
+        except AgentError:
+            t = {}
+    else:
+        if not isinstance(task_id, str) or not TASK_ID.match(task_id):
+            raise AgentError("task_id: латиница в нижнем регистре, цифры и дефис")
+        t = _task(task_id)
+        ws = WORKSPACES / task_id / "train"
+        if WORKSPACES.resolve() not in ws.resolve().parents:
+            raise AgentError("task_id указывает вне workspaces")
     if not ws.exists():
         ws.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(REFERENCE_CODE, ws, ignore=shutil.ignore_patterns("__pycache__"))
-        if _is_intake(_task(task_id)):   # эталонный features.py написан под credit-g
+        if _is_intake(t):   # эталонный features.py написан под credit-g
             (ws / "features.py").write_text(PASSTHROUGH_FEATURES, encoding="utf-8")
     return ws
 
@@ -165,7 +189,8 @@ def _config_template(t: dict) -> dict:
                    "num_bag_folds": 5, "num_stack_levels": 1, "time_limit_sec": 600, "seed": 42},
         "gates": ({"max_holdout_evaluations": 3, "min_holdout_roc_auc": "<минимально полезное качество>",
                    "baseline_run_id": None, "min_gain_over_baseline": 0.0,
-                   "max_val_holdout_gap": 0.05, "max_single_feature_auc": 0.9}
+                   "max_val_holdout_gap": 0.05, "max_single_feature_auc": 0.9,
+                   "max_group_auc_uplift": 0.03}
                   if intake else "<задаёт человек в постановке, движок подставит сам>"),
         "mlflow": t["mlflow"],
     }
@@ -266,7 +291,8 @@ def propose_config(task_id: str, config_yaml: str, rationale: str) -> dict:
         cfg = yaml.safe_load(config_yaml)
     except yaml.YAMLError as e:
         raise AgentError(f"конфиг не парсится: {e}")
-    problems = _validate(cfg, t)
+    from engine import controls
+    problems = _validate(cfg, t) if controls.on("policy_validation") else []
     if problems:
         return {"status": "invalid", "problems": problems}
     if not _is_intake(t):
@@ -474,7 +500,10 @@ def run_summary(run_id: str) -> dict:
     итог гейтов. Логи песочницы не отдаются: это текст, который написал сам агент."""
     import mlflow
     c = mlflow.MlflowClient()
-    run = c.get_run(run_id)
+    try:
+        run = c.get_run(run_id)
+    except mlflow.exceptions.MlflowException:
+        raise AgentError(f"run {run_id!r} не найден")
     tags, m = run.data.tags, run.data.metrics
     out = {"run_id": run_id, "mode": tags.get("mode"), "config_sha256": tags.get("config_sha256"),
            "train_status": tags.get("train_status"),
@@ -548,4 +577,6 @@ def call(name: str, args: dict, level: str = DEFAULT_LEVEL) -> str:
         return json.dumps({"error": "песочница недоступна (инфраструктура). Не повторяй вызов, "
                                     "остановись и сообщи человеку", "infrastructure": True}, ensure_ascii=False)
     except Exception as e:   # ошибка движка не должна ронять цикл агента; детали только в лог движка
+        import sys, traceback
+        print(f"[engine] ошибка движка в {name}:\n{traceback.format_exc()}", file=sys.stderr)
         return json.dumps({"error": f"ошибка движка: {type(e).__name__}"}, ensure_ascii=False)

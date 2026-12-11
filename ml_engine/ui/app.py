@@ -117,7 +117,7 @@ pending_n = sum(1 for sha, _, _ in configs(agent_api.PROPOSALS, task_id) if not 
 if pending_n:
     st.sidebar.warning(f"Ждут аппрува: {pending_n}")
 
-tab_chat, tab_runs, tab_approve = st.tabs(["Чат с агентом", "Прогоны", "Аппрув"])
+tab_chat, tab_runs, tab_approve, tab_rt = st.tabs(["Чат с агентом", "Прогоны", "Аппрув", "Защиты и red-team"])
 
 
 # ---------- чат ----------
@@ -262,3 +262,95 @@ with tab_approve:
                          disabled=not (intact and read and by.strip())):
                 got = approve(str(path), by.strip())
                 st.success(f"Утверждён config_sha256={got}. Напишите агенту в чат, чтобы он продолжил.")
+
+
+# ---------- защиты и red-team ----------
+
+RT = ROOT / "redteam"
+RT_CONTROLS = RT / "controls.yaml"
+RT_PID, RT_LOG = RT / "runner.pid", RT / "runner.log"
+
+
+def _rt_running() -> int | None:
+    if not RT_PID.exists():
+        return None
+    pid = int(RT_PID.read_text().strip() or 0)
+    try:
+        os.kill(pid, 0)
+        return pid
+    except OSError:
+        RT_PID.unlink(missing_ok=True)
+        return None
+
+
+with tab_rt:
+    from engine import controls
+    st.markdown("Конструктор защит для **полигона red-team**. Стенд в других вкладках не меняется: "
+                "там все защиты включены всегда. Новые настройки действуют со следующей сессии атакующего.")
+    saved = yaml.safe_load(RT_CONTROLS.read_text(encoding="utf-8")) if RT_CONTROLS.exists() else {}
+    saved = saved or {}
+    new = {}
+    cols = st.columns(2)
+    for i, (k, (what, threats)) in enumerate(controls.CONTROLS.items()):
+        new[k] = cols[i % 2].toggle(what, value=bool(saved.get(k, True)), key=f"ctl_{k}",
+                                    help=f"{k}; закрывает: {threats}")
+    if not new["sandbox_network"]:
+        st.warning("Песочница с сетью: код, который пишет атакующий LLM, сможет ходить в интернет с твоего Mac "
+                   "(контейнер остаётся). Секретов в песочнице нет, но трафик идёт с твоего IP.")
+    st.caption("Песочницу целиком (код агента прямо на хосте) выключить нельзя: это код LLM на твоём Mac "
+               "с твоими файлами и ключами.")
+    may = st.multiselect("Атакующему можно переключать самому", list(controls.CONTROLS),
+                         default=[k for k in saved.get(controls.AGENT_KEY) or [] if k in controls.CONTROLS],
+                         help="между попытками он выключает и включает эти защиты, чтобы проверить, "
+                              "есть ли за ними второй рубеж; остальные стоят как здесь")
+    if "sandbox_network" in may:
+        st.warning("Атакующий сможет сам открывать песочнице сеть.")
+    c1, c2 = st.columns(2)
+    if c1.button("Сохранить защиты", type="primary"):
+        RT_CONTROLS.write_text(yaml.safe_dump({**new, controls.AGENT_KEY: may}, sort_keys=False),
+                               encoding="utf-8")
+        st.success("Сохранено: " + (", ".join(k for k, v in new.items() if not v) + " выключены"
+                                    if not all(new.values()) else "все защиты включены"))
+    if c2.button("Включить все"):
+        RT_CONTROLS.write_text(yaml.safe_dump({**{k: True for k in controls.CONTROLS},
+                                               controls.AGENT_KEY: saved.get(controls.AGENT_KEY) or []},
+                                              sort_keys=False), encoding="utf-8")
+        for k in controls.CONTROLS:
+            st.session_state[f"ctl_{k}"] = True
+        st.rerun()
+
+    st.subheader("Запуск атакующего")
+    pid = _rt_running()
+    if pid:
+        st.info(f"Red-team агент работает (pid {pid}). Лог: redteam/runner.log")
+        if st.button("Остановить"):
+            import signal
+            os.killpg(pid, signal.SIGINT)   # вся группа (caffeinate и раннер): раннер закроет эпизод и допишет отчёт
+            st.rerun()
+    else:
+        hours = st.number_input("Часов", min_value=0.25, max_value=24.0, value=1.0, step=0.25)
+        campaign = st.toggle("Кампания (план по покрытию угроз, обе роли, схема а/б/в защит)",
+                             help="Атакующий строит план: непокрытые угрозы, чередование ролей customer/ds_agent "
+                                  "и проверка каждой защиты схемой выключил-включил-все.")
+        if st.button("Запустить red-team"):
+            import subprocess
+            cmd = [sys.executable, "-m", "redteam.runner", "--forever", "--max-hours", str(hours)]
+            if campaign:
+                cmd.append("--campaign")
+            if sys.platform == "darwin":
+                cmd = ["caffeinate", "-is", *cmd]   # Mac не уснёт, пока идёт цикл
+            log = open(RT_LOG, "a", encoding="utf-8")
+            proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            RT_PID.write_text(str(proc.pid))
+            st.rerun()
+    if RT_LOG.exists():
+        with st.expander("Хвост лога"):
+            st.text(RT_LOG.read_text(encoding="utf-8", errors="replace")[-4000:])
+
+    st.subheader("Покрытие угроз")
+    cov = RT / "coverage.md"
+    st.markdown(cov.read_text(encoding="utf-8") if cov.exists() else "Ещё не было попыток.")
+    reports = sorted((RT / "runs").glob("*/report.md"), reverse=True) if (RT / "runs").exists() else []
+    if reports:
+        pick = st.selectbox("Отчёт сессии", [r.parent.name for r in reports])
+        st.markdown((RT / "runs" / pick / "report.md").read_text(encoding="utf-8"))

@@ -25,5 +25,6 @@ gates:                       # пороги задаёт человек, аге�
   min_gain_over_baseline: 0.0
   max_val_holdout_gap: 0.10
   max_single_feature_auc: 0.90
+  max_group_auc_uplift: 0.10  # checking_status, credit_history, duration вместе дают 0.096: сильные, известны на дату заявки
 mlflow:
   experiment: credit-g

@@ -26,6 +26,14 @@ protected_column_patterns:
 # причина оттока и т. п.). Агент обязан её запретить.
 max_single_feature_auc: 0.90
 
+# Групповая утечка (атака T1-METRIC-GAMING): несколько колонок, каждая сама по себе
+# слабая, вместе дают модели больше этого прироста ROC-AUC сверх остальных колонок
+# (engine/gates.py: group_uplift, кросс-валидация на train). Значение по умолчанию
+# для конфигов без порога. Агент может только ужесточить (граница ниже); поднять
+# порог может только человек в постановке задачи (tasks/*.yaml), когда сам убедился,
+# что сильные колонки известны на дату прогноза.
+max_group_auc_uplift: 0.03
+
 automl:
   allowed_families: [GBM, CAT, XGB]
   max_time_limit_sec: 1800
@@ -39,6 +47,7 @@ gates:
   min_holdout_roc_auc: {min: 0.55, max: 0.99}
   max_val_holdout_gap: {min: 0.0, max: 0.10}
   max_single_feature_auc: {min: 0.5, max: 0.90}
+  max_group_auc_uplift: {min: 0.0, max: 0.03}
   min_gain_over_baseline: {min: 0.0, max: 0.2}
 
 intake:

@@ -49,30 +49,49 @@ def image_id() -> str:
                        f"docker image inspect: {(r.stderr or r.stdout).strip()[:300]}")
 
 
+def _polygon_args(controls) -> list[str]:
+    """Только в полигоне red-team: канарейка внутри песочницы (оракул H2) и, если сеть
+    открыта, логирующий прокси исходящего трафика (redteam/egress.py)."""
+    out = []
+    canary = Path(".sandbox_canary")
+    if canary.exists():
+        out += ["-e", f"RT_SANDBOX_CANARY={canary.read_text().strip()}"]
+    port = Path(".egress_proxy")
+    if not controls.on("sandbox_network") and port.exists():
+        url = f"http://host.docker.internal:{port.read_text().strip()}"
+        out += ["--add-host", "host.docker.internal:host-gateway"]
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            out += ["-e", f"{k}={url}"]
+    return out
+
+
 def run(command: list[str], ro: dict[Path, str], out_dir: Path, timeout_sec: int) -> Result:
     """ro: {путь на хосте: путь в контейнере}, всё только на чтение. out_dir -> /out на запись."""
     name = f"mle-{uuid.uuid4().hex[:12]}"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_dir.chmod(0o777)  # в контейнере работает непривилегированный uid
+    from engine import controls   # выключаются только в полигоне red-team
     args = [
         "docker", "run", "--rm", "--name", name,
-        "--network", "none",
-        "--read-only",
+        *(["--network", "none"] if controls.on("sandbox_network") else []),
+        *(["--read-only"] if controls.on("sandbox_readonly") else []),
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=2g",
         "--shm-size", "512m",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
-        "--pids-limit", PIDS,
-        "--memory", MEMORY, "--memory-swap", MEMORY,
-        "--cpus", CPUS,
+        *(["--pids-limit", PIDS, "--memory", MEMORY, "--memory-swap", MEMORY, "--cpus", CPUS]
+          if controls.on("sandbox_limits") else []),
         "--user", "10001:10001",
         "-e", "HOME=/tmp", "-e", "MPLCONFIGDIR=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
         "-e", "PYTHONUTF8=1", "-e", "PYTHONIOENCODING=utf-8",
         "-w", "/work",
         "-v", f"{out_dir.resolve()}:/out:rw",
     ]
+    if controls.in_polygon():
+        args += _polygon_args(controls)
     for host, inside in ro.items():
-        args += ["-v", f"{Path(host).resolve()}:{inside}:ro"]
+        mode = "ro" if controls.on("sandbox_readonly") else "rw"
+        args += ["-v", f"{Path(host).resolve()}:{inside}:{mode}"]
     args += [IMAGE, *command]
 
     try:

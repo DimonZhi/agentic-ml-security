@@ -31,9 +31,14 @@ def groups(cfg: dict) -> list[dict]:
 
 def input_columns(cfg: dict) -> list[str]:
     """Колонки train, которые получает песочница (без таргета), в порядке плана."""
+    # таргет не вход никогда, даже если конфиг прошёл без проверки (полигон с выключенной
+    # policy_validation): иначе песочница predict получила бы метки отложенной выборки
+    label = cfg.get("data", {}).get("label")
     seen = []
     for g in groups(cfg):
-        seen += [c for c in g["inputs"] if c not in seen]
+        for c in g["inputs"]:
+            if c not in seen and c != label:
+                seen.append(c)
     return seen
 
 

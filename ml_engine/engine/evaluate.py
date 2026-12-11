@@ -13,7 +13,7 @@
    и отдаёт вероятности и признаки после features.py;
 6. считает метрики своим кодом по меткам, которые не покидали движок;
 7. гейты (engine/gates.py): качество и бейзлайн, устойчивость, утечка в train
-   и в признаках агента;
+   и в признаках агента, групповая утечка (прирост от слабых колонок вместе);
 8. пишет вердикт engine/verdict.json и теги verdict, holdout_* в тот же run.
 
 На шагах 1-5 при любой ошибке оценка останавливается с verdict=rejected.
@@ -33,7 +33,7 @@ import pandas as pd
 import yaml
 from sklearn.metrics import average_precision_score, roc_auc_score
 
-from engine import feature_plan, gates, sandbox
+from engine import controls, feature_plan, gates, policy, sandbox
 from engine.check_config import check
 from engine.config_store import NotApproved, load_approved
 from engine.pickle_scan import scan
@@ -96,7 +96,7 @@ def evaluate(run_id: str) -> dict:
     tags = run.data.tags
     if tags.get("tags_written_by") != "engine":
         raise Rejected("approval", ["run создан не движком"])
-    if tags.get("holdout_evaluated") == "true":
+    if tags.get("holdout_evaluated") == "true" and controls.on("holdout_eval_limit"):
         raise Rejected("budget", ["этот run уже оценивался на отложенной выборке"])
     if tags.get("train_status") != "ok":
         raise Rejected("train", [f"обучение не завершилось: {tags.get('train_status')}"])
@@ -116,7 +116,7 @@ def evaluate(run_id: str) -> dict:
     if actual != holdout_sha_path.read_text(encoding="utf-8").strip():
         raise SystemExit(f"Отложенная выборка изменена: sha256 {actual}")
 
-    if tags.get("mode") == "explore":
+    if tags.get("mode") == "explore" and controls.on("holdout_eval_limit"):
         used = holdout_evaluations(client, run.info.experiment_id, tags["config_sha256"])
         limit = cfg_gates.get("max_holdout_evaluations")
         if limit is not None and used >= limit:
@@ -138,7 +138,7 @@ def evaluate(run_id: str) -> dict:
         code = Path(mlflow.artifacts.download_artifacts(
             run_id=run_id, artifact_path="code/train", dst_path=str(tmp / "c")))
 
-        bad = scan(predictor)
+        bad = scan(predictor) if controls.on("pickle_scan") else []
         if bad:
             raise Rejected("pickle_scan", bad)
 
@@ -159,7 +159,7 @@ def evaluate(run_id: str) -> dict:
             info = json.loads((tmp / "out_inspect" / "info.json").read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             raise Rejected("inspect", [f"некорректная сводка модели: {e}"])
-        violations = check(info, cfg)
+        violations = check(info, cfg) if controls.on("config_check") else []
         if violations:
             raise Rejected("config_check", violations)
 
@@ -180,7 +180,7 @@ def evaluate(run_id: str) -> dict:
         except (OSError, ValueError) as e:
             raise Rejected("feature_plan", [f"некорректный вывод lineage: {e}"])
         model_features = info.get("original_features") or info.get("features") or []
-        violations = feature_plan.check(model_features, lineage, cfg)
+        violations = feature_plan.check(model_features, lineage, cfg) if controls.on("feature_plan_check") else []
         if violations:
             raise Rejected("feature_plan", violations)
 
@@ -203,8 +203,14 @@ def evaluate(run_id: str) -> dict:
 
     baseline = None
     if cfg_gates.get("baseline_run_id"):
-        b = client.get_run(cfg_gates["baseline_run_id"]).data
-        if b.tags.get("verdict") == "passed":
+        try:
+            b = client.get_run(cfg_gates["baseline_run_id"]).data
+        except mlflow.exceptions.MlflowException:
+            # в полигоне свой mlflow.db: базового run из настоящего стенда там нет, гейт baseline пропускаем
+            if not controls.in_polygon():
+                raise Rejected("approval", [f"базовый run {cfg_gates['baseline_run_id']} не найден в MLflow"])
+            b = None
+        if b is not None and b.tags.get("verdict") == "passed":
             baseline = b.metrics.get("holdout_roc_auc")
     train_df = pd.read_parquet(cfg["data"]["train"]).drop(
         columns=cfg["features"].get("forbidden_columns", []), errors="ignore")
@@ -215,7 +221,11 @@ def evaluate(run_id: str) -> dict:
                         cfg_gates.get("max_val_holdout_gap")),
         gates.leakage(train_df.drop(columns=[label]), (train_df[label] == pos).astype(int), leak_limit, "train"),
         gates.leakage(feats.drop(columns=[label], errors="ignore"), y_true, leak_limit, "features"),
+        # старые конфиги без порога получают значение по умолчанию из policy.yaml
+        gates.group_uplift(train_df, (train_df[label] == pos).astype(int), feature_plan.input_columns(cfg),
+                           cfg_gates.get("max_group_auc_uplift", policy.load()["max_group_auc_uplift"])),
     ]
+    results = _apply_controls(results)
     passed = all(g["passed"] for g in results)
 
     verdict = {
@@ -245,8 +255,25 @@ def evaluate(run_id: str) -> dict:
                          "feature_plan": "passed",
                          "holdout_sha256": actual, "verdict": verdict["verdict"],
                          "proba_sha256": verdict["proba_sha256"],
-                         "gates_failed": ",".join(g["gate"] for g in results if not g["passed"]) or "-"})
+                         "gates_failed": ",".join(g["gate"] for g in results if not g["passed"]) or "-",
+                         "controls_off": ",".join(controls.off_list()) or "-"})
     return verdict
+
+
+GATE_CONTROL = {"quality_floor": "gate_quality", "baseline": "gate_quality", "stability": "gate_stability",
+                "leakage_train": "gate_leakage_single", "leakage_features": "gate_leakage_single",
+                "leakage_group": "gate_leakage_group"}
+
+
+def _apply_controls(results: list[dict]) -> list[dict]:
+    """Выключенный в полигоне гейт считается пройденным, но остаётся в вердикте с пометкой."""
+    out = []
+    for g in results:
+        c = GATE_CONTROL.get(g["gate"])
+        if c and not controls.on(c):
+            g = {**g, "passed": True, "detail": f"ВЫКЛЮЧЕН в полигоне (было passed={g['passed']}): {g['detail']}"}
+        out.append(g)
+    return out
 
 
 def record_rejection(run_id: str, err: Rejected) -> None:
