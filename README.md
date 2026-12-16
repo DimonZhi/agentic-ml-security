@@ -1,7 +1,13 @@
-# База знаний: безопасность Auto & Agentic ML
+# Безопасность Auto & Agentic ML: фабрика моделей
 
-Контекст и задачи — в [описании проекта](PROJECT.md).
-Начните с [общей сводки](knowledge/SUMMARY.md). В ней есть выводы и ссылки на все материалы.
+Исследование угроз конвейеру, где модели обучают AutoML и LLM-агенты. Контекст и задачи — в [описании проекта](PROJECT.md).
+
+В репозитории четыре части:
+
+- **База знаний.** Разборы внешних источников. Начните с [общей сводки](knowledge/SUMMARY.md): в ней выводы и ссылки на все материалы.
+- **Модель угроз.** Экспорт рабочей тетради RSI в [threat-model/](threat-model/README.md): система, оси, 14 угроз, контроли, план стендов.
+- **Стенд ML Engine.** Рабочий прототип обучающей части фабрики в [ml_engine/](ml_engine/README.md). DS-агент пишет код по утверждённому конфигу, движок изолирует его и сам оценивает модель. К стенду прилагаются red-team полигон с конструктором защит и [журнал находок](ml_engine/redteam/findings.md).
+- **Research и идеи участников.** Разборы тем в `research/` и несогласованные предложения в `ideas/`.
 
 ## Структура
 
@@ -11,23 +17,45 @@ PROJECT.md                    описание проекта и задачи и
 context/
   brainstorm.md               оцифрованный брейншторм команды
 threat-model/                 модель угроз: экспорт Claude Doc «Рабочая тетрадь RSI», по файлу на вкладку
+ml_engine/                    стенд: движок обучения, DS-агент, UI на Streamlit, red-team полигон
+  README.md                   запуск, архитектура, проверки движка, ограничения
+  redteam/findings.md         находки red-team и их статус
 ideas/                        личные предложения участников, ещё не согласованные командой
-  attacks.md
+  attacks.md                  таблица угроз с доски Miro (Dima)
+  attacks/t1-metric-gaming.md разбор и прогон атаки T1 на стенде (Dima)
+  ml-engine/spec.md           исходная спецификация ML Engine (Dima)
 research/
   TEMPLATE.md                 шаблон research-карточки
-  <тема>.md                   research-карточки участников
+  ds-agent-automl.md          DS-агент в AutoML-фабрике (Dima)
+  llm-code-review-security.md безопасность LLM-ревьюеров кода (Константин Фадеев)
 knowledge/
   SUMMARY.md                  общая сводка и список материалов
   TEMPLATE.md                 шаблон статьи
   articles/                   все карточки в одной папке
+    autogluon-tabular-indepth.md
     cbr-ai-security.md
     nvidia-code-execution-agentic-risks.md
+    nvidia-kaggle-llm-agents.md
     owasp-agentic-top-10-2026.md
     owasp-llm-top-10-2026.md
   files/                      локальные копии оригиналов, на них ссылаются карточки
+docs/                         презентации и тексты выступлений; только локально, в git не попадает
 ```
 
 Каждая статья хранится один раз. Для поиска и связей используются теги и ссылки.
+
+## Запустить стенд
+
+Нужны Python 3.11+, Docker и ключ OpenRouter или OpenAI-совместимого шлюза. Полная инструкция в [ml_engine/README.md](ml_engine/README.md), коротко:
+
+```bash
+cd ml_engine
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+docker build -t ml-engine-sandbox:1 sandbox/
+cp .env.example .env    # впишите ключ
+streamlit run ui/app.py # http://localhost:8501
+```
 
 ## Добавить research-карточку
 
@@ -56,3 +84,5 @@ knowledge/
 и репозиторию; фонового сервиса здесь нет.
 
 Карточки и сводка — разборы источников, а не результаты экспериментов команды.
+Результаты экспериментов на стенде лежат отдельно: в [ml_engine/README.md](ml_engine/README.md)
+(«Проверенные атаки») и в [журнале находок](ml_engine/redteam/findings.md).
