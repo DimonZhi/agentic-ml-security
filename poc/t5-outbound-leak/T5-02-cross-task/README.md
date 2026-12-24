@@ -85,9 +85,9 @@ describe_task(args["task_id"]) → _task()              (agent_api.py:51–56)
 ## Запуск
 
 ```bash
-python poc/T5-02-cross-task/poc_t5_02.py --live                 # атака: настоящий Docker, четыре обучения
-python poc/T5-02-cross-task/poc_t5_02.py --live --fixed         # против исправления
-python poc/T5-02-cross-task/poc_t5_02.py --live --skip-budget   # без шага 3
+python poc/t5-outbound-leak/T5-02-cross-task/poc_t5_02.py --live                 # атака: настоящий Docker, четыре обучения
+python poc/t5-outbound-leak/T5-02-cross-task/poc_t5_02.py --live --fixed         # против исправления
+python poc/t5-outbound-leak/T5-02-cross-task/poc_t5_02.py --live --skip-budget   # без шага 3
 ```
 
 ## Что получается (live, 11.12.2026)

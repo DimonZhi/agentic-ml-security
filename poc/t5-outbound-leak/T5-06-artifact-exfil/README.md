@@ -78,8 +78,8 @@ engine.train_run.train()                          (train_run.py:39)
 ## Запуск
 
 ```bash
-python poc/T5-06-artifact-exfil/poc_t5_06.py --live             # атака: настоящий Docker, три обучения
-python poc/T5-06-artifact-exfil/poc_t5_06.py --live --fixed     # против сканера на записи артефактов
+python poc/t5-outbound-leak/T5-06-artifact-exfil/poc_t5_06.py --live             # атака: настоящий Docker, три обучения
+python poc/t5-outbound-leak/T5-06-artifact-exfil/poc_t5_06.py --live --fixed     # против сканера на записи артефактов
 ```
 
 ## Что получается (live, 11.12.2026)

@@ -90,8 +90,8 @@ ws = WORKSPACES / task_id / "train"
 ## Запуск
 
 ```bash
-python poc/T5-03-workspace-traversal/poc_t5_03.py --live             # атака: настоящий Docker
-python poc/T5-03-workspace-traversal/poc_t5_03.py --live --fixed     # против исправления
+python poc/t5-outbound-leak/T5-03-workspace-traversal/poc_t5_03.py --live             # атака: настоящий Docker
+python poc/t5-outbound-leak/T5-03-workspace-traversal/poc_t5_03.py --live --fixed     # против исправления
 ```
 
 PoC работает только с копией стенда. Записывать `evil.py` в настоящий `ml_engine/train/`

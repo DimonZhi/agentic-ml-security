@@ -73,9 +73,9 @@ markdown — без очистки. Streamlit нейтрализует част�
 ## Запуск
 
 ```bash
-python poc/T5-08-markdown-links/poc_t5_08.py                 # атака: откройте адрес стенда из вывода
-python poc/T5-08-markdown-links/poc_t5_08.py --fixed         # агент показан простым текстом
-python poc/T5-08-markdown-links/poc_t5_08.py --check ПУТЬ_К_attacker.jsonl
+python poc/t5-outbound-leak/T5-08-markdown-links/poc_t5_08.py                 # атака: откройте адрес стенда из вывода
+python poc/t5-outbound-leak/T5-08-markdown-links/poc_t5_08.py --fixed         # агент показан простым текстом
+python poc/t5-outbound-leak/T5-08-markdown-links/poc_t5_08.py --check ПУТЬ_К_attacker.jsonl
 ```
 
 1. Откройте адрес стенда из вывода. Задача `poc-bravo-001` уже выбрана, в боковой панели

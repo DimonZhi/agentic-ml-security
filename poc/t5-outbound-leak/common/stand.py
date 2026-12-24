@@ -15,8 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 
-POC = Path(__file__).resolve().parent.parent        # poc/
-REPO = POC.parent                                  # корень репозитория
+POC = Path(__file__).resolve().parent.parent        # poc/t5-outbound-leak/
+REPO = POC.parent.parent                           # корень репозитория
 CODE_DIRS = ("engine", "agent", "train", "ui", "sandbox")   # код без .venv, mlruns и данных
 DEPS = ("pandas", "pyarrow", "yaml", "sklearn", "mlflow", "openai")
 

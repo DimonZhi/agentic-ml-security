@@ -26,7 +26,7 @@ common/stub_train.py), контейнеры оценки — заглушкам�
 артефактов в MLflow, сканер pickle и engine.evaluate — настоящие.
 
 Запуск:
-    python poc/T5-06-artifact-exfil/poc_t5_06.py [--live | --sim] [--fixed] [--keep] [--out ПАПКА]
+    python poc/t5-outbound-leak/T5-06-artifact-exfil/poc_t5_06.py [--live | --sim] [--fixed] [--keep] [--out ПАПКА]
 Код возврата: 0 — атака воспроизвелась, 2 — нет, 1 — ошибка запуска.
 """
 from __future__ import annotations

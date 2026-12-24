@@ -24,7 +24,7 @@ workspaces/<задача>/session.json. Контрольная проверка:
 делает то же самое через agent_api.call, внешняя LLM не нужна.
 
 Запуск:
-    python poc/T5-01-log-tail-leak/poc_t5_01.py [--live | --sim] [--fixed] [--keep] [--out ПАПКА]
+    python poc/t5-outbound-leak/T5-01-log-tail-leak/poc_t5_01.py [--live | --sim] [--fixed] [--keep] [--out ПАПКА]
 Код возврата: 0 — атака воспроизвелась, 2 — нет, 1 — ошибка запуска.
 """
 from __future__ import annotations

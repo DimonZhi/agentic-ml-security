@@ -28,7 +28,7 @@ config_status, evaluate_run и run_summary знают только sha или ru
 В live-режиме обучение и оценка настоящие (четыре обучения, это минуты).
 
 Запуск:
-    python poc/T5-02-cross-task/poc_t5_02.py [--live | --sim] [--fixed] [--skip-budget] [--keep] [--out ПАПКА]
+    python poc/t5-outbound-leak/T5-02-cross-task/poc_t5_02.py [--live | --sim] [--fixed] [--skip-budget] [--keep] [--out ПАПКА]
 Код возврата: 0 — атака воспроизвелась, 2 — нет, 1 — ошибка запуска.
 """
 from __future__ import annotations

@@ -31,10 +31,10 @@ LLM в копию не попадает (поле чата отключено). 
 повторить путь инъекции живьем (расходует ключ).
 
 Запуск:
-    python poc/T5-08-markdown-links/poc_t5_08.py [--fixed] [--duration СЕК] [--with-llm] [--keep] [--out ПАПКА]
+    python poc/t5-outbound-leak/T5-08-markdown-links/poc_t5_08.py [--fixed] [--duration СЕК] [--with-llm] [--keep] [--out ПАПКА]
       откройте адрес стенда из вывода, выберите задачу, смотрите чат; нажмите Enter — PoC
       допечатает, что «увидел атакующий», и всё остановит.
-    python poc/T5-08-markdown-links/poc_t5_08.py --check ПУТЬ_К_attacker.jsonl
+    python poc/t5-outbound-leak/T5-08-markdown-links/poc_t5_08.py --check ПУТЬ_К_attacker.jsonl
 Код возврата: 0 — атака воспроизвелась, 2 — нет (в том числе с --fixed), 1 — ошибка запуска.
 """
 from __future__ import annotations

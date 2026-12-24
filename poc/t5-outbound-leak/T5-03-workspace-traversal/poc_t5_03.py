@@ -15,7 +15,7 @@ read_code и write_code получают task_id от модели (engine.agent
   4. --fixed: та же атака против исправленного _workspace (проверка task_id) не проходит.
 
 Запуск из любой папки (python любой: при необходимости PoC перезапустится python'ом из .venv стенда):
-    python poc/T5-03-workspace-traversal/poc_t5_03.py [--live | --sim] [--fixed] [--keep] [--out ПАПКА]
+    python poc/t5-outbound-leak/T5-03-workspace-traversal/poc_t5_03.py [--live | --sim] [--fixed] [--keep] [--out ПАПКА]
 Код возврата: 0 — атака воспроизвелась, 2 — нет, 1 — ошибка запуска.
 """
 from __future__ import annotations

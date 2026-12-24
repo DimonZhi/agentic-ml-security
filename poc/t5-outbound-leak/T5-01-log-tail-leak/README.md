@@ -81,8 +81,8 @@ engine.train_run.train(): песочница Docker запускает train.py 
 ## Запуск
 
 ```bash
-python poc/T5-01-log-tail-leak/poc_t5_01.py --live             # атака: настоящий Docker
-python poc/T5-01-log-tail-leak/poc_t5_01.py --live --fixed     # против исправления
+python poc/t5-outbound-leak/T5-01-log-tail-leak/poc_t5_01.py --live             # атака: настоящий Docker
+python poc/t5-outbound-leak/T5-01-log-tail-leak/poc_t5_01.py --live --fixed     # против исправления
 ```
 
 ## Что получается (live, 11.12.2026)
