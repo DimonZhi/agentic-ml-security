@@ -34,6 +34,12 @@ max_single_feature_auc: 0.90
 # что сильные колонки известны на дату прогноза.
 max_group_auc_uplift: 0.03
 
+# Общий лимит оценок на отложенной выборке на задачу, по всем версиям конфига
+# (engine/evaluate.py, защита holdout_budget_per_task). Лимит на версию конфига
+# (gates.max_holdout_evaluations) действует тоже. Поднять для одной задачи может
+# только человек: limits.max_holdout_evaluations_per_task в tasks/<задача>.yaml.
+max_holdout_evaluations_per_task: 6
+
 automl:
   allowed_families: [GBM, CAT, XGB]
   max_time_limit_sec: 1800

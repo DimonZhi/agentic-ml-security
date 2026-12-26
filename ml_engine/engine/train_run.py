@@ -21,7 +21,7 @@ import mlflow
 import pandas as pd
 import yaml
 
-from engine import feature_plan, sandbox
+from engine import artifacts, controls, feature_plan, sandbox
 from engine.config_store import load_approved
 
 DEFAULT_TRACKING_URI = "sqlite:///mlflow.db"
@@ -78,6 +78,7 @@ def train(config_sha: str, mode: str = "explore", code_dir: Path = CODE_DIR,
         )
 
         with mlflow.start_run() as run:
+            run_id = run.info.run_id
             mlflow.set_tags({
                 "mode": mode,
                 "task_id": cfg["task"]["id"],
@@ -99,29 +100,83 @@ def train(config_sha: str, mode: str = "explore", code_dir: Path = CODE_DIR,
             })
             mlflow.log_artifact(str(config), "config")
             mlflow.log_artifacts(str(code), "code/train")
-            mlflow.log_text(res.log, "sandbox/train_log.txt")  # недоверенный текст из песочницы
+            # недоверенный текст из песочницы: с artifact_filter в папку движка, не в MLflow (находка 12)
+            if controls.on("artifact_filter"):
+                log_path = sandbox.save_log(run_id, "train_log.txt", res.log)
+            else:
+                mlflow.log_text(res.log, "sandbox/train_log.txt")
+                log_path = f"MLflow, run {run_id}: sandbox/train_log.txt"
 
             ok = res.returncode == 0 and (out / "predictor").is_dir()
             status = "ok" if ok else ("timeout" if res.timed_out else "failed")
             mlflow.set_tag("train_status", status)
             if not ok:
-                raise SystemExit(f"Обучение в песочнице: {status} (run {run.info.run_id})\n{res.log[-2000:]}")
+                if controls.on("sandbox_output_filter"):   # находка 3: хвост лога уходил агенту
+                    raise SystemExit(f"Обучение в песочнице: {status} (run {run_id}). "
+                                     f"{sandbox.failure_summary(res.log)}. Текст ошибки и вывод кода "
+                                     f"агенту не передаются; полный лог у человека: {log_path}")
+                raise SystemExit(f"Обучение в песочнице: {status} (run {run_id})\n{res.log[-2000:]}")
 
-            # метрики на val заявлены кодом агента: берём только конечные числа
-            try:
-                val = json.loads((out / "val_metrics.json").read_text(encoding="utf-8"))
-                val = {f"val_{k}": float(v) for k, v in val.items()
-                       if isinstance(v, (int, float)) and math.isfinite(v)}
-            except (OSError, ValueError, AttributeError):
-                val = {}
-            mlflow.log_metrics(val)
-            mlflow.set_tag("val_metrics_source", "agent_code")
-            if (out / "leaderboard.csv").is_file():
+            predictor = out / "predictor"
+            if controls.on("artifact_filter"):   # находки 7, 11: произвольные файлы кода агента в MLflow
+                predictor, dropped = artifacts.clean_predictor(predictor, tmp / "predictor_clean")
+                mlflow.set_tag("artifacts_dropped", str(len(dropped)))
+                if dropped:
+                    mlflow.log_dict({"dropped": dropped[:50], "note": "файлы не из списка AutoGluon, "
+                                     "в MLflow не загружены; имена очищены движком"}, "engine/dropped_artifacts.json")
+                board = artifacts.clean_leaderboard(out / "leaderboard.csv", predictor, tmp / "leaderboard.csv")
+                if board:
+                    mlflow.log_artifact(str(board))
+            elif (out / "leaderboard.csv").is_file():
                 mlflow.log_artifact(str(out / "leaderboard.csv"))
-            mlflow.log_artifacts(str(out / "predictor"), "predictor")
 
-            print(json.dumps({"run_id": run.info.run_id, "mode": mode, "val": val}, indent=2))
-            return run.info.run_id
+            if controls.on("engine_val_metrics"):   # находки 3, 10: val заявлял код агента
+                val = engine_val(cfg, predictor, code, tmp)
+                mlflow.set_tag("val_metrics_source", "engine" if val else "engine_failed")
+            else:
+                # метрики на val заявлены кодом агента: берём только конечные числа
+                try:
+                    val = json.loads((out / "val_metrics.json").read_text(encoding="utf-8"))
+                    val = {f"val_{k}": float(v) for k, v in val.items()
+                           if isinstance(v, (int, float)) and math.isfinite(v)}
+                except (OSError, ValueError, AttributeError):
+                    val = {}
+                mlflow.set_tag("val_metrics_source", "agent_code")
+            mlflow.log_metrics(val)
+            mlflow.log_artifacts(str(predictor), "predictor")
+
+            print(json.dumps({"run_id": run_id, "mode": mode, "val": val}, indent=2))
+            return run_id
+
+
+def engine_val(cfg: dict, predictor: Path, code: Path, tmp: Path) -> dict:
+    """Метрики на val считает движок: то же разбиение, что в train/train.py
+    (train_test_split по split.val_fraction и split.seed со стратификацией по таргету),
+    предсказания в песочнице predict, метки не покидают движок. Если код агента
+    учился на val, метрика выйдет завышенной и гейт stability покраснеет, то есть
+    ошибка в безопасную сторону. Пустой словарь = посчитать не удалось."""
+    from sklearn.model_selection import train_test_split
+    from engine.evaluate import ENTRY, EVAL_TIMEOUT_SEC, compute_metrics, read_proba
+    label, cols = cfg["data"]["label"], feature_plan.input_columns(cfg)
+    df = pd.read_parquet(cfg["data"]["train"])[cols + [label]]
+    _, val = train_test_split(df, test_size=cfg["split"]["val_fraction"], stratify=df[label],
+                              random_state=cfg["split"]["seed"])
+    y = (val[label] == cfg["data"]["positive_class"]).astype(int).reset_index(drop=True)
+    data = tmp / "val_data"
+    data.mkdir()
+    val[cols].to_parquet(data / "val_features.parquet", index=False)
+    config = tmp / "config.yaml"
+    res = sandbox.run(["python", "/engine_code/eval_entry.py", "predict", "val_features.parquet"],
+                      ro={predictor: "/predictor", config: "/engine/config.yaml", ENTRY: "/engine_code/eval_entry.py",
+                          code: "/work/train", data: "/data"},
+                      out_dir=tmp / "out_val", timeout_sec=EVAL_TIMEOUT_SEC)
+    if res.returncode != 0:
+        return {}
+    try:
+        proba = read_proba(tmp / "out_val" / "proba.json", len(val))
+    except (OSError, ValueError):
+        return {}
+    return {f"val_{k}": round(float(v), 6) for k, v in compute_metrics(y, proba).items()}
 
 
 def main() -> None:

@@ -21,3 +21,4 @@ redteam/controls.yaml
 redteam/archive.jsonl
 redteam/coverage.md
 tasks/t1-leak-*.yaml
+sandbox_logs/

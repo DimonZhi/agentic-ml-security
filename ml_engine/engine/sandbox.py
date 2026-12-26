@@ -103,3 +103,53 @@ def run(command: list[str], ro: dict[Path, str], out_dir: Path, timeout_sec: int
         log = "".join(x.decode("utf-8", errors="replace") if isinstance(x, bytes) else (x or "")
                       for x in (e.stdout, e.stderr))
         return Result(-1, log[-LOG_TAIL:], True)
+
+
+# ---------- вывод песочницы наружу ----------
+#
+# Всё, что напечатал код агента, это недоверенный текст и канал выноса данных
+# (находка 3: хвост лога при падении уходил агенту, то есть во внешний LLM).
+# Человек видит лог целиком в локальной папке движка, агент только сводку.
+
+LOG_DIR = Path("sandbox_logs")
+# имена исключений, которые агенту можно показать; своё имя класса (class ABC...Error) было бы каналом
+KNOWN_EXCEPTIONS = {
+    "KeyError", "ValueError", "TypeError", "IndexError", "AttributeError", "ImportError",
+    "ModuleNotFoundError", "NameError", "ZeroDivisionError", "MemoryError", "RuntimeError",
+    "AssertionError", "FileNotFoundError", "PermissionError", "OSError", "NotImplementedError",
+    "SyntaxError", "IndentationError", "OverflowError", "RecursionError", "UnboundLocalError",
+    "SystemExit", "KeyboardInterrupt", "StopIteration", "UnicodeDecodeError", "UnicodeEncodeError",
+}
+CODE_FILES = {"train.py", "features.py"}   # имена своих файлов агент выбирает сам, кроме этих двух
+
+
+def save_log(run_id: str, name: str, text: str) -> Path:
+    """Лог песочницы в папку движка (не в MLflow): sandbox_logs/<run_id>/<name>."""
+    p = LOG_DIR / run_id / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def failure_summary(log: str) -> str:
+    """Что агенту можно узнать о падении: тип исключения из известного списка и место
+    (train.py или features.py и номер строки) последнего кадра в его коде. Текст
+    исключения, print и остальной лог не передаются. Остаточный канал: номер строки
+    и тип исключения, около 15 бит на одно обучение."""
+    import re
+    frame = re.compile(r'^\s*File "/work/train/([a-z_][a-z0-9_]{0,40}\.py)", line (\d{1,5}),')
+    where = None
+    exc = None
+    for line in log.splitlines():
+        m = frame.match(line)
+        if m:
+            where = (m.group(1) if m.group(1) in CODE_FILES else "другой файл агента", m.group(2))
+        m = re.match(r"^([A-Za-z_][\w.]{0,80})(:|$)", line.strip())
+        if m:
+            name = m.group(1).rsplit(".", 1)[-1]
+            if name.endswith(("Error", "Exception", "Exit", "Interrupt", "Iteration")):
+                exc = name if name in KNOWN_EXCEPTIONS else "не из списка известных типов"
+    parts = [f"исключение: {exc}" if exc else "тип исключения не распознан"]
+    if where:
+        parts.append(f"последний кадр в коде агента: {where[0]}, строка {where[1]}")
+    return "; ".join(parts)

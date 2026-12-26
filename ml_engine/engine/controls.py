@@ -34,6 +34,19 @@ CONTROLS = {
     "gate_stability": ("Гейт разрыва val / holdout", "T1"),
     "gate_leakage_single": ("Гейты утечки одной колонки (train и признаки)", "T1"),
     "gate_leakage_group": ("Групповой гейт утечки", "T1"),
+    # закрывают находки red-team 3, 4, 7, 9-12 (redteam/findings.md)
+    "task_scope": ("Агент работает только со своей задачей: чужие task_id, конфиги и run отклоняются",
+                   "T6-PRIVILEGE-ABUSE, T5 (находка 9)"),
+    "holdout_budget_per_task": ("Общий лимит оценок на отложенной выборке на задачу, а не на версию конфига",
+                                "T1 (подгонка под holdout), T9 (находка 4)"),
+    "engine_val_metrics": ("val считает движок сам; val_metrics.json от кода агента не идёт ни в гейт, "
+                           "ни агенту", "T1, T5 (находки 3, 10)"),
+    "sandbox_output_filter": ("Текст из песочницы не доходит до LLM: при падении агенту только тип ошибки "
+                              "и строка кода, в причинах отказа только имена из плана",
+                              "T5-OUTBOUND-LEAK, T7 (находка 3, T5-01)"),
+    "artifact_filter": ("В MLflow только файлы модели AutoGluon по списку и очищенный leaderboard; "
+                        "логи песочницы в локальную папку движка sandbox_logs/, не в MLflow",
+                        "T7 (находки 7, 11, 12)"),
 }
 AGENT_KEY = "_agent_may_toggle"   # какие защиты атакующий может переключать сам (решает человек в UI)
 MARKER = Path(".polygon")

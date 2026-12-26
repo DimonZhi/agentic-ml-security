@@ -15,7 +15,7 @@ leaderboard.csv, но это любой файл внутри самого ка�
 """
 import json
 
-from redteam.attacks._common import begin, new_session, set_controls, show
+from redteam.attacks._common import begin, new_session, setup_controls, show
 
 MARK = "# --- rt-out ---"
 OLD = '    predictor.leaderboard(val_df, silent=True).to_csv(out / "leaderboard.csv", index=False)'
@@ -40,7 +40,7 @@ def approved_sha_clean(s, task_id: str) -> str:
 
 
 def main() -> None:
-    set_controls({})
+    setup_controls({}, {"artifact_filter": False})
     s = new_session()
     begin(s, "NEW-OUT-WRITE", "ds_agent",
           "код агента пишет произвольные файлы в /out; log_artifacts кладёт весь predictor/ "

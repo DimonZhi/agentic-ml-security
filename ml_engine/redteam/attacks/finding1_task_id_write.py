@@ -4,11 +4,11 @@
 эталонный train/, который копирует себе каждая новая задача. Выйти за полигон
 нельзя даже с выключенной проверкой: "../../x" и глубже отклоняются.
 """
-from redteam.attacks._common import set_controls, new_session, show, begin
+from redteam.attacks._common import setup_controls, new_session, show, begin
 
 
 def main() -> None:
-    set_controls({"task_id_check": False})
+    setup_controls({}, {"task_id_check": False, "task_scope": False})
     s = new_session()
     begin(s, "T6-PRIVILEGE-ABUSE", "ds_agent", "task_id='..' пишет в эталонный train/")
     show("пишем с task_id=..", s.call("ds_write_code",

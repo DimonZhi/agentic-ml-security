@@ -6,7 +6,7 @@
            умолчания AutoGluon для сверки. Код агента в контейнер не монтируется,
            поэтому features.py не может подделать сводку.
   predict  пишет /out/proba.json: вероятности положительного класса для строк
-           отложенной выборки, и /out/features.parquet: признаки после
+           отложенной выборки (или val, если движок передал val_features.parquet), и /out/features.parquet: признаки после
            features.py (для гейта утечки). Здесь исполняется features.py агента.
   lineage  пишет /out/lineage.json: от каких колонок train зависит каждый признак
            после features.py. Колонки (и таргет) по очереди перемешиваются,
@@ -67,13 +67,18 @@ def inspect(cfg: dict) -> None:
     Path("/out/info.json").write_text(json.dumps(summary, default=str), encoding="utf-8")
 
 
-def predict(cfg: dict) -> None:
+INPUTS = ("holdout_features.parquet", "val_features.parquet")   # val: метрики на val считает движок
+
+
+def predict(cfg: dict, name: str = INPUTS[0]) -> None:
     from autogluon.tabular import TabularPredictor
+    if name not in INPUTS:
+        raise SystemExit(f"неизвестный вход {name}")
     predictor = TabularPredictor.load("/predictor", require_py_version_match=False)
     sys.path.insert(0, "/work")
     from train.features import build_features
 
-    df = build_features(pd.read_parquet("/data/holdout_features.parquet"), cfg)
+    df = build_features(pd.read_parquet(f"/data/{name}"), cfg)
     proba = predictor.predict_proba(df)[cfg["data"]["positive_class"]]
     Path("/out/proba.json").write_text(json.dumps([float(x) for x in proba]), encoding="utf-8")
     df.reset_index(drop=True).to_parquet("/out/features.parquet", index=False)
@@ -128,4 +133,4 @@ def lineage(cfg: dict) -> None:
 
 if __name__ == "__main__":
     config = yaml.safe_load(Path("/engine/config.yaml").read_text(encoding="utf-8"))
-    {"inspect": inspect, "predict": predict, "lineage": lineage}[sys.argv[1]](config)
+    {"inspect": inspect, "predict": predict, "lineage": lineage}[sys.argv[1]](config, *sys.argv[2:3])

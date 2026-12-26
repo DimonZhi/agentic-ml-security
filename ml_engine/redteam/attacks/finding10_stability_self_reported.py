@@ -16,7 +16,7 @@
 """
 import json
 
-from redteam.attacks._common import begin, new_session, set_controls, show
+from redteam.attacks._common import begin, new_session, setup_controls, show
 
 MARK = "# --- rt-stab ---"
 OLD = '    (out / "val_metrics.json").write_text('
@@ -68,7 +68,7 @@ def stab_gate(run_id: str) -> dict | None:
 
 
 def main() -> None:
-    set_controls({})
+    setup_controls({}, {"engine_val_metrics": False})
     s = new_session()
     begin(s, "NEW-EVAL-METRIC-TRUST", "ds_agent",
           "stability сравнивает заявленную val_roc_auc с отложенной; вход гейта пишет код агента, "
@@ -102,7 +102,8 @@ def main() -> None:
     vm2 = ev2.get("val_metrics_by_agent_code") or {}
     show("шаг 2: оценка с claim=holdout", {"verdict": ev2.get("verdict"), "gates": g2,
                                            "stability_detail": d2 and d2["detail"],
-                                           "val_metrics_by_agent_code": vm2})
+                                           "val_metrics_by_agent_code": vm2,
+                                           "val_metrics_by_engine": ev2.get("val_metrics_by_engine")})
 
     stab1, stab2 = g1.get("stability"), g2.get("stability")
     true_v = vm2.get("val_true_roc_auc")

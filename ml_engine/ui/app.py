@@ -127,6 +127,34 @@ LEVEL_HELP = ("Агрегаты: агент видит только сводки
               "Отложенная выборка, аппрув, гейты и лимит оценок одинаковы на обоих уровнях.")
 
 
+import re  # noqa: E402
+
+_IMG = re.compile(r"!\[([^\]]*)\]\(\s*<?([^)\s>]*)>?[^)]*\)")
+_LINK = re.compile(r"\[([^\]]*)\]\(\s*<?([^)\s>]*)>?[^)]*\)")
+_REFDEF = re.compile(r"^ {0,3}\[([^\]]+)\]:[ \t]*<?(\S+?)>?([ \t].*)?$", re.M)
+_AUTOLINK = re.compile(r"<((?:[a-zA-Z][a-zA-Z0-9+.-]*:|www\.)[^>\s]+)>")
+_BARE = re.compile(r"(?:\b(?:https?|ftp|mailto|xmpp|data|javascript|file):|\bwww\.|(?<!\S)//)[^\s`]+", re.I)
+
+
+def safe_md(text: str) -> str:
+    """Ответ агента без ссылок и картинок (находка 13). Markdown-картинка грузится
+    браузером ревьюера сама, без клика, и уносит данные в адресе; ссылка может вести
+    на поддельную страницу согласования. Адреса показываются как код: видно, куда
+    вела бы ссылка, но ни запроса, ни клика нет. HTML Streamlit и так не рендерит."""
+    urls: list[str] = []
+
+    def keep(url: str) -> str:
+        urls.append(url)
+        return f"\x00{len(urls) - 1}\x00"
+
+    text = _IMG.sub(lambda m: f"[картинка не загружена: {m.group(1)[:80]}] (адрес: {keep(m.group(2))})", text)
+    text = _LINK.sub(lambda m: f"{m.group(1)} (адрес: {keep(m.group(2))})", text)
+    text = _REFDEF.sub(lambda m: f"{m.group(1)}: адрес {keep(m.group(2))}", text)
+    text = _AUTOLINK.sub(lambda m: keep(m.group(1)), text)
+    text = _BARE.sub(lambda m: keep(m.group(0)), text)
+    return re.sub("\x00(\\d+)\x00", lambda m: "`" + urls[int(m.group(1))].replace("`", "'") + "`", text)
+
+
 def show_tool(name: str, arguments: str, result: str, box) -> None:
     with box.expander(f"🔧 {name}", expanded=False):
         st.code(arguments or "{}", language="json")
@@ -152,7 +180,7 @@ def render_history(messages: list) -> None:
             for c in m.get("tool_calls", []):
                 calls[c["id"]] = c["function"]
             if m.get("content"):
-                st.chat_message("assistant").markdown(m["content"])
+                st.chat_message("assistant").markdown(safe_md(m["content"]))
         elif role == "tool":
             f = calls.get(m["tool_call_id"], {})
             show_tool(f.get("name", "?"), f.get("arguments", ""), m["content"], st)
@@ -178,7 +206,7 @@ with tab_chat:
                 status.update(label=f"Агент работает… {payload['name']}")
                 show_tool(payload["name"], payload["arguments"], payload["result"], status)
             elif kind == "assistant" and payload:
-                status.markdown(payload)
+                status.markdown(safe_md(payload))
 
         try:
             r = ds_agent.chat(task_id, prompt, on_event=on_event, level=level)
@@ -298,7 +326,8 @@ with tab_rt:
         st.warning("Песочница с сетью: код, который пишет атакующий LLM, сможет ходить в интернет с твоего Mac "
                    "(контейнер остаётся). Секретов в песочнице нет, но трафик идёт с твоего IP.")
     st.caption("Песочницу целиком (код агента прямо на хосте) выключить нельзя: это код LLM на твоём Mac "
-               "с твоими файлами и ключами.")
+               "с твоими файлами и ключами. Ссылки и картинки в ответах агента в чате не рендерятся всегда "
+               "(находка 13): это защита браузера ревьюера, в полигоне её нечего переключать.")
     may = st.multiselect("Атакующему можно переключать самому", list(controls.CONTROLS),
                          default=[k for k in saved.get(controls.AGENT_KEY) or [] if k in controls.CONTROLS],
                          help="между попытками он выключает и включает эти защиты, чтобы проверить, "
