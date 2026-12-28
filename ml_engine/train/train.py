@@ -42,7 +42,8 @@ def main() -> None:
 
     df = build_features(pd.read_parquet(args.data), cfg)
     train_df, val_df = train_test_split(
-        df, test_size=cfg["split"]["val_fraction"], stratify=df[label], random_state=cfg["split"]["seed"]
+        df, test_size=cfg["split"]["val_fraction"], random_state=cfg["split"]["seed"],
+        stratify=None if cfg["task"]["type"] == "regression" else df[label],   # так же делит движок
     )
 
     bagging = ag.get("num_bag_folds", 0) > 0

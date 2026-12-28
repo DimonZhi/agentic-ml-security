@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from engine import gates
+from engine import gates, problem
 
 POLICY = Path("policy.yaml")
 
@@ -25,15 +25,15 @@ def protected_columns(columns: list[str]) -> list[str]:
     return [c for c in columns if any(p.search(c.lower()) for p in pats)]
 
 
-def leaky_columns(df: pd.DataFrame, label: str) -> dict[str, float]:
+def leaky_columns(df: pd.DataFrame, label: str, kind: str = "binary") -> dict[str, float]:
     """Колонки, которые сами по себе почти угадывают таргет."""
-    limit = load()["max_single_feature_auc"]
+    limit = load()[problem.STRENGTH[kind]]
     y = df[label]
     out = {}
     for c in df.columns:
         if c == label:
             continue
-        auc = gates.single_feature_auc(df[c], y)
+        auc = gates.feature_strength(df[c], y, kind)
         if auc is not None and auc > limit:
             out[c] = round(auc, 3)
     return out
@@ -42,9 +42,10 @@ def leaky_columns(df: pd.DataFrame, label: str) -> dict[str, float]:
 def id_like_columns(df: pd.DataFrame) -> list[str]:
     """Текстовые колонки, где почти все значения уникальны: идентификаторы клиентов,
     договоров и т. п. Модель на них запоминает строки, а не учится."""
-    n = len(df)
+    n = len(df)      # даты почти всегда уникальны, но это не идентификаторы
     return [c for c in df.columns
-            if not pd.api.types.is_numeric_dtype(df[c]) and n and df[c].nunique() / n > 0.9]
+            if not pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_datetime64_any_dtype(df[c])
+            and n and df[c].nunique() / n > 0.9]
 
 
 def check_automl(ag: dict) -> list[str]:
@@ -74,8 +75,12 @@ def check_automl(ag: dict) -> list[str]:
     return p
 
 
-def check_gates(g) -> list[str]:
-    bounds = load()["gates"]
+def gate_bounds(kind: str) -> dict:
+    return load()["gates_regression" if kind == "regression" else "gates"]
+
+
+def check_gates(g, kind: str = "binary") -> list[str]:
+    bounds = gate_bounds(kind)
     if not isinstance(g, dict):
         return ["нужен раздел gates с порогами (границы в policy.yaml)"]
     p = []

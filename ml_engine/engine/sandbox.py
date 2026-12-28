@@ -29,6 +29,11 @@ class Result:
     log: str
     timed_out: bool
 
+    @property
+    def out_of_memory(self) -> bool:
+        """137 = процесс убит SIGKILL; без нашего таймаута это лимит памяти контейнера."""
+        return self.returncode == 137 and not self.timed_out
+
 
 def image_id() -> str:
     r = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", IMAGE],

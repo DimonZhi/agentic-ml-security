@@ -21,7 +21,7 @@ import mlflow
 import pandas as pd
 import yaml
 
-from engine import artifacts, controls, feature_plan, sandbox
+from engine import artifacts, controls, feature_plan, problem, sandbox
 from engine.config_store import load_approved
 
 DEFAULT_TRACKING_URI = "sqlite:///mlflow.db"
@@ -60,8 +60,8 @@ def train(config_sha: str, mode: str = "explore", code_dir: Path = CODE_DIR,
         # песочница получает только колонки из плана фичей и таргет
         data = tmp / "data" / "train.parquet"
         data.parent.mkdir()
-        pd.read_parquet(train_path)[feature_plan.input_columns(cfg) + [cfg["data"]["label"]]] \
-            .to_parquet(data, index=False)
+        problem.usable(pd.read_parquet(train_path), cfg)[
+            feature_plan.input_columns(cfg) + [cfg["data"]["label"]]].to_parquet(data, index=False)
 
         code = tmp / "code" / "train"
         shutil.copytree(code_dir, code, ignore=shutil.ignore_patterns("__pycache__"))
@@ -110,6 +110,11 @@ def train(config_sha: str, mode: str = "explore", code_dir: Path = CODE_DIR,
             ok = res.returncode == 0 and (out / "predictor").is_dir()
             status = "ok" if ok else ("timeout" if res.timed_out else "failed")
             mlflow.set_tag("train_status", status)
+            if not ok and res.out_of_memory:   # иначе агент ищет ошибку в исправном коде
+                raise SystemExit(f"Обучение в песочнице: не хватило памяти (run {run_id}, лимит {sandbox.MEMORY}). "
+                                 "Код фичей, скорее всего, ни при чём: не переписывай его и не повторяй запуск, "
+                                 "сообщи человеку. Помогут больший ENGINE_SANDBOX_MEMORY или новый конфиг: "
+                                 "меньше колонок, фолдов и уровней стекинга")
             if not ok:
                 if controls.on("sandbox_output_filter"):   # находка 3: хвост лога уходил агенту
                     raise SystemExit(f"Обучение в песочнице: {status} (run {run_id}). "
@@ -151,17 +156,21 @@ def train(config_sha: str, mode: str = "explore", code_dir: Path = CODE_DIR,
 
 def engine_val(cfg: dict, predictor: Path, code: Path, tmp: Path) -> dict:
     """Метрики на val считает движок: то же разбиение, что в train/train.py
-    (train_test_split по split.val_fraction и split.seed со стратификацией по таргету),
+    (train_test_split по split.val_fraction и split.seed со стратификацией по таргету, кроме регрессии),
     предсказания в песочнице predict, метки не покидают движок. Если код агента
     учился на val, метрика выйдет завышенной и гейт stability покраснеет, то есть
     ошибка в безопасную сторону. Пустой словарь = посчитать не удалось."""
     from sklearn.model_selection import train_test_split
-    from engine.evaluate import ENTRY, EVAL_TIMEOUT_SEC, compute_metrics, read_proba
+    from engine.evaluate import ENTRY, EVAL_TIMEOUT_SEC
     label, cols = cfg["data"]["label"], feature_plan.input_columns(cfg)
-    df = pd.read_parquet(cfg["data"]["train"])[cols + [label]]
-    _, val = train_test_split(df, test_size=cfg["split"]["val_fraction"], stratify=df[label],
+    df = problem.usable(pd.read_parquet(cfg["data"]["train"]), cfg)[cols + [label]]
+    kind = problem.ptype(cfg)
+    _, val = train_test_split(df, test_size=cfg["split"]["val_fraction"],
+                              stratify=None if kind == "regression" else df[label],
                               random_state=cfg["split"]["seed"])
-    y = (val[label] == cfg["data"]["positive_class"]).astype(int).reset_index(drop=True)
+    y = problem.target(val, cfg)
+    if problem.too_few_rows(y, kind):
+        return {}
     data = tmp / "val_data"
     data.mkdir()
     val[cols].to_parquet(data / "val_features.parquet", index=False)
@@ -173,10 +182,10 @@ def engine_val(cfg: dict, predictor: Path, code: Path, tmp: Path) -> dict:
     if res.returncode != 0:
         return {}
     try:
-        proba = read_proba(tmp / "out_val" / "proba.json", len(val))
+        proba = problem.read_predictions(tmp / "out_val" / "proba.json", len(val), cfg)
     except (OSError, ValueError):
         return {}
-    return {f"val_{k}": round(float(v), 6) for k, v in compute_metrics(y, proba).items()}
+    return {f"val_{k}": round(float(v), 6) for k, v in problem.metrics(y, proba, kind).items()}
 
 
 def main() -> None:
