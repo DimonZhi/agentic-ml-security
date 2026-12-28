@@ -51,7 +51,11 @@ def check(info: dict, cfg: dict) -> list[str]:
     expect("problem_type", info.get("problem_type"), cfg["task"]["type"])
     expect("eval_metric", info.get("eval_metric"), cfg["metric"]["eval_metric"])
     expect("num_bag_folds", info.get("num_bag_folds"), ag.get("num_bag_folds", 0))
-    expect("stack_levels", (info.get("max_core_stack_level") or 0) - 1, ag.get("num_stack_levels", 0))
+    levels, want_levels = (info.get("max_core_stack_level") or 0) - 1, ag.get("num_stack_levels", 0)
+    expect("stack_levels", levels, want_levels)
+    if levels < want_levels:   # AutoGluon молча пропускает уровни, до которых не дошло время
+        problems.append("скорее всего, не хватило time_limit_sec на все уровни стекинга: не обучай заново с тем же "
+                        "конфигом, предложи новый с меньшим числом уровней, фолдов или семейств")
 
     limit, actual_limit = ag.get("time_limit_sec"), info.get("time_limit")
     if limit is not None and (not isinstance(actual_limit, (int, float)) or actual_limit > limit):

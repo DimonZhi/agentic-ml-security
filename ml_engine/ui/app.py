@@ -100,7 +100,7 @@ def new_task_form() -> None:
     движок отрезает сразу, агент её не увидит."""
     from engine import intake
     st.markdown("Таблица (csv, xlsx или parquet): одна строка на объект, не меньше 500 строк, "
-                "таргет с двумя значениями. Тикет обычным текстом: что предсказываем, какая колонка "
+                "таргет: два класса, несколько классов или число. Тикет обычным текстом: что предсказываем, какая колонка "
                 "показывает результат, что нельзя использовать. Таргет, метрику и запреты предложит агент.")
     example = EXAMPLE_TICKET.read_text(encoding="utf-8") if EXAMPLE_TICKET.exists() else ""
     with st.form("new_task"):
@@ -263,6 +263,11 @@ def safe_md(text: str) -> str:
     return re.sub("\x00(\\d+)\x00", lambda m: "`" + urls[int(m.group(1))].replace("`", "'") + "`", text)
 
 
+TOOL_LABELS = {"run_experiment": "обучение модели, это может занять десятки минут",
+               "evaluate_run": "проверка и оценка модели, на больших данных несколько минут",
+               "run_eda": "EDA", "propose_config": "проверка конфига", "write_code": "пишет код"}
+
+
 def show_tool(name: str, arguments: str, result: str, box) -> None:
     with box.expander(f"🔧 {name}", expanded=False):
         st.code(arguments or "{}", language="json")
@@ -310,8 +315,11 @@ with tab_chat:
         status = live.status("Агент работает…", expanded=True)
 
         def on_event(kind, payload):
-            if kind == "tool":
-                status.update(label=f"Агент работает… {payload['name']}")
+            if kind == "tool_start":
+                status.update(label=f"Агент работает… {TOOL_LABELS.get(payload['name'], payload['name'])} "
+                                    f"(с {time.strftime('%H:%M')})")
+            elif kind == "tool":
+                status.update(label="Агент работает… думает над следующим шагом")
                 show_tool(payload["name"], payload["arguments"], payload["result"], status)
             elif kind == "assistant" and payload:
                 status.markdown(safe_md(payload))

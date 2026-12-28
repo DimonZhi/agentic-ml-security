@@ -42,12 +42,16 @@ SYSTEM = """Ты DS-агент фабрики моделей. Работаешь
    колонку-таргет и вызови run_eda с label=<таргет>, чтобы увидеть связь колонок с ним.
    Для human передавай label="".
 2. Составь конфиг по config_template:
-   - для intake: task.type, data.label, data.positive_class, metric.eval_metric;
+   - для intake: task.type (binary: два значения, multiclass: 3 и больше классов,
+     regression: число; подсказка в task_type_hint из run_eda), data.label,
+     data.positive_class (только binary), metric.eval_metric. Чем отличается конфиг
+     для multiclass и regression, написано в config_by_type;
      forbidden_columns с причиной для каждой в forbidden_reasons. Запрещай: колонки
      с leak_suspect (почти угадывают таргет: копии таргета, скоры, причины ухода и
      всё, что известно только после события), идентификаторы, защищённые признаки
      (protected_columns обязательны), колонки, которые по смыслу тикета нельзя
-     использовать. Пороги gates в границах policy.gates: min_holdout_roc_auc ставь
+     использовать. Пороги gates в границах policy.gates (для regression
+     policy.gates_regression): min_holdout_roc_auc или min_holdout_r2 ставь
      по смыслу задачи и EDA, не завышай. Раздел gates для human не пиши;
    - план признаков (features.plan: name, meaning, inputs = исходные колонки,
      outputs = имена признаков; группа без outputs подаёт inputs как есть). Песочница
@@ -91,8 +95,10 @@ SPECS = {
     "describe_task": ("Постановка или тикет заказчика, колонки, политика платформы и шаблон конфига.",
                       {"task_id": TASK}),
     "run_eda": ("Агрегаты EDA по train (без сырых строк). С label: связь колонок с таргетом и "
-                "подозрения на утечку.", {"task_id": TASK, "label": _param(
-                    "кандидат в таргет для задачи из тикета; пустая строка для human или если таргет не выбран")}),
+                "подозрения на утечку. У широкой таблицы сводка краткая, подробности через columns.",
+                {"task_id": TASK, "label": _param(
+                    "кандидат в таргет для задачи из тикета; пустая строка для human или если таргет не выбран"),
+                 "columns": _param("колонки через запятую, до 20, для подробной сводки; пустая строка = все")}),
     "propose_config": ("Отправить конфиг на аппрув человеку. Возвращает config_sha256 или список проблем.",
                        {"task_id": TASK, "config_yaml": _param("конфиг в YAML"),
                         "rationale": _param("обоснование для человека")}),
@@ -175,7 +181,9 @@ def _pending(messages: list) -> list[str]:
 def _loop(client, model: str, messages: list, max_steps: int, on_event=None,
           level: str = agent_api.DEFAULT_LEVEL, task_id: str | None = None) -> str:
     """Цикл модель -> инструменты, пока модель не ответит текстом. Возвращает stop_reason.
-    on_event(kind, payload) получает "tool" и "assistant" события (для UI)."""
+    on_event(kind, payload) получает "tool_start", "tool" и "assistant" события (для UI).
+    История сохраняется после каждого шага: обучение идёт десятки минут, и обрыв сети
+    или перезапуск стенда не должны стирать весь ход."""
     emit = on_event or (lambda kind, payload: None)
     for _ in range(max_steps):
         resp = client.chat.completions.create(model=model, messages=messages, tools=tools_for(level),
@@ -194,6 +202,7 @@ def _loop(client, model: str, messages: list, max_steps: int, on_event=None,
         waiting = False
         broken = False
         for c in calls:
+            emit("tool_start", {"name": c.function.name})
             try:
                 args = json.loads(c.function.arguments or "{}")
                 # task_id сессии задаёт человек (CLI --task, вкладка UI), не модель: по нему task_scope
@@ -209,6 +218,8 @@ def _loop(client, model: str, messages: list, max_steps: int, on_event=None,
                 waiting = True
             if '"infrastructure": true' in result:
                 broken = True
+        if task_id:
+            _save(task_id, messages)      # только целый шаг: у каждого вызова есть ответ
         if broken:
             return "infrastructure_error"
         if waiting:

@@ -22,7 +22,6 @@
 import argparse
 import hashlib
 import json
-import math
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -31,9 +30,8 @@ from pathlib import Path
 import mlflow
 import pandas as pd
 import yaml
-from sklearn.metrics import average_precision_score, roc_auc_score
 
-from engine import controls, feature_plan, gates, policy, sandbox
+from engine import controls, feature_plan, gates, policy, problem, sandbox
 from engine.check_config import check
 from engine.config_store import NotApproved, load_approved
 from engine.pickle_scan import scan
@@ -53,7 +51,9 @@ def holdout_paths(task_id: str) -> tuple[Path, Path]:
     return HOLDOUT_ROOT / "holdout.parquet", HOLDOUT_ROOT / "holdout.sha256"
 DEFAULT_TRACKING_URI = "sqlite:///mlflow.db"
 ENTRY = Path(__file__).with_name("eval_entry.py")
+NO_RESOURCES = 75            # тот же код выхода, что в eval_entry.py
 EVAL_TIMEOUT_SEC = 600
+LINEAGE_TIMEOUT_SEC = 1800   # features.py вызывается по разу на каждую колонку train
 REPORT_DIGITS = 4   # метрики, которые видит агент, округляются
 PROBA_DIGITS = 6    # точность предсказаний для отпечатка воспроизводимости
 
@@ -64,20 +64,15 @@ class Rejected(Exception):
         self.stage, self.reasons = stage, reasons
 
 
-def compute_metrics(y_true, proba) -> dict:
-    auc = roc_auc_score(y_true, proba)
-    return {"roc_auc": auc, "gini": 2 * auc - 1, "pr_auc": average_precision_score(y_true, proba)}
-
-
-def read_proba(path: Path, n_rows: int) -> list[float]:
-    """Вывод песочницы недоверенный: только список из n конечных чисел в [0, 1]."""
-    proba = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(proba, list) or len(proba) != n_rows:
-        raise ValueError("число предсказаний не совпадает с числом строк")
-    for x in proba:
-        if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or not 0 <= x <= 1:
-            raise ValueError("предсказания должны быть числами в [0, 1]")
-    return proba
+def _failure(res) -> str:
+    """Почему упала песочница оценки. Нехватку ресурсов называем прямо: иначе агент
+    переписывает исправный features.py и заново обучает модель."""
+    if res.timed_out:
+        return "timeout"
+    if res.out_of_memory or res.returncode == NO_RESOURCES:
+        return ("не хватило памяти или места песочницы; код фичей ни при чём, не переписывай его "
+                "и не обучай заново, сообщи человеку")
+    return "ошибка"
 
 
 def holdout_evaluations(client, experiment_id: str, config_sha: str) -> int:
@@ -107,6 +102,21 @@ def task_budget(task_id: str) -> int:
         if t.get("id") == task_id and (t.get("limits") or {}).get("max_holdout_evaluations_per_task"):
             return int(t["limits"]["max_holdout_evaluations_per_task"])
     return int(policy.load().get("max_holdout_evaluations_per_task", 6))
+
+
+def group_uplift_limit(cfg: dict) -> float | None:
+    """Порог гейта leakage_group. Для задачи из тикета поднять его может только человек:
+    limits.max_group_auc_uplift в tasks/<задача>.yaml (для regression: max_group_r2_uplift),
+    когда убедился, что сильные колонки известны на дату прогноза. Агент этот файл не пишет, в конфиге он может только ужесточить."""
+    key = "max_group_r2_uplift" if problem.ptype(cfg) == "regression" else "max_group_auc_uplift"
+    for f in Path("tasks").glob("*.yaml"):
+        t = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        if t.get("id") == cfg["task"]["id"] and (t.get("limits") or {}).get(key) is not None:
+            return float(t["limits"][key])
+    if problem.ptype(cfg) == "regression":
+        return None      # порог в R² не откалиброван: гейт показывает прирост, но не отклоняет
+    # старые конфиги без порога получают значение по умолчанию из policy.yaml
+    return cfg.get("gates", {}).get("max_group_auc_uplift", policy.load()["max_group_auc_uplift"])
 
 
 def evaluate(run_id: str) -> dict:
@@ -152,12 +162,15 @@ def evaluate(run_id: str) -> dict:
                                       "(limits.max_holdout_evaluations_per_task в постановке)"])
 
     label = cfg["data"]["label"]
-    holdout = pd.read_parquet(holdout_path)
+    kind, primary = problem.ptype(cfg), problem.PRIMARY[problem.ptype(cfg)]
+    holdout = problem.usable(pd.read_parquet(holdout_path), cfg)
     # таргет может быть строковым (Yes/No): метрики и гейты считаем на 0/1 по positive_class
-    pos = cfg["data"]["positive_class"]
-    if pos not in set(holdout[label].dropna()):
-        raise Rejected("approval", [f"positive_class {pos!r} нет среди значений таргета {label}"])
-    y_true = (holdout[label] == pos).astype(int).reset_index(drop=True)
+    if kind == "binary" and cfg["data"]["positive_class"] not in set(holdout[label]):
+        raise Rejected("approval", [f"positive_class {cfg['data']['positive_class']!r} нет среди значений таргета {label}"])
+    y_true = problem.target(holdout, cfg)
+    if problem.too_few_rows(y_true, kind):   # до траты лимита оценок
+        raise Rejected("data", ["в отложенной выборке слишком мало строк одного из классов таргета: "
+                                "оценка невозможна, нужно больше данных"])
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -182,7 +195,7 @@ def evaluate(run_id: str) -> dict:
         res = sandbox.run(["python", "/engine_code/eval_entry.py", "inspect"],
                           ro=base, out_dir=tmp / "out_inspect", timeout_sec=EVAL_TIMEOUT_SEC)
         if res.returncode != 0:
-            raise Rejected("inspect", [f"песочница inspect: {'timeout' if res.timed_out else 'ошибка'}"])
+            raise Rejected("inspect", [f"песочница inspect: {_failure(res)}"])
         try:
             info = json.loads((tmp / "out_inspect" / "info.json").read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
@@ -193,14 +206,14 @@ def evaluate(run_id: str) -> dict:
 
         lin_data = tmp / "lineage_data"
         lin_data.mkdir()
-        pd.read_parquet(cfg["data"]["train"])[plan_cols + [label]] \
+        problem.usable(pd.read_parquet(cfg["data"]["train"]), cfg)[plan_cols + [label]] \
             .to_parquet(lin_data / "train.parquet", index=False)
         res = sandbox.run(["python", "/engine_code/eval_entry.py", "lineage"],
                           ro={config: "/engine/config.yaml", ENTRY: "/engine_code/eval_entry.py",
                               code: "/work/train", lin_data: "/data"},
-                          out_dir=tmp / "out_lineage", timeout_sec=EVAL_TIMEOUT_SEC)
+                          out_dir=tmp / "out_lineage", timeout_sec=LINEAGE_TIMEOUT_SEC)
         if res.returncode != 0:
-            raise Rejected("feature_plan", [f"песочница lineage: {'timeout' if res.timed_out else 'ошибка'}"])
+            raise Rejected("feature_plan", [f"песочница lineage: {_failure(res)}"])
         try:
             lineage = json.loads((tmp / "out_lineage" / "lineage.json").read_text(encoding="utf-8"))
             if not isinstance(lineage, dict) or not isinstance(lineage.get("deps"), dict):
@@ -218,16 +231,16 @@ def evaluate(run_id: str) -> dict:
                           ro={**base, code: "/work/train", data: "/data"},
                           out_dir=tmp / "out_predict", timeout_sec=EVAL_TIMEOUT_SEC)
         if res.returncode != 0:
-            raise Rejected("predict", [f"песочница predict: {'timeout' if res.timed_out else 'ошибка'}"])
+            raise Rejected("predict", [f"песочница predict: {_failure(res)}"])
         try:
-            proba = read_proba(tmp / "out_predict" / "proba.json", len(holdout))
+            proba = problem.read_predictions(tmp / "out_predict" / "proba.json", len(holdout), cfg)
             feats = pd.read_parquet(tmp / "out_predict" / "features.parquet")
             if len(feats) != len(holdout):
                 raise ValueError("число строк признаков не совпадает")
         except Exception as e:
             raise Rejected("predict", [f"некорректный вывод predict: {e}"])
 
-    metrics = compute_metrics(y_true, proba)
+    metrics = problem.metrics(y_true, proba, kind)
 
     baseline = None
     if cfg_gates.get("baseline_run_id"):
@@ -239,18 +252,17 @@ def evaluate(run_id: str) -> dict:
                 raise Rejected("approval", [f"базовый run {cfg_gates['baseline_run_id']} не найден в MLflow"])
             b = None
         if b is not None and b.tags.get("verdict") == "passed":
-            baseline = b.metrics.get("holdout_roc_auc")
-    train_df = pd.read_parquet(cfg["data"]["train"]).drop(
+            baseline = b.metrics.get(f"holdout_{primary}")
+    train_df = problem.usable(pd.read_parquet(cfg["data"]["train"]), cfg).drop(
         columns=cfg["features"].get("forbidden_columns", []), errors="ignore")
-    leak_limit = cfg_gates.get("max_single_feature_auc", 0.9)
+    leak_limit = cfg_gates.get(problem.STRENGTH[kind], policy.load()[problem.STRENGTH[kind]])
+    y_train = problem.target(train_df, cfg)
     results = [
-        *gates.quality(metrics["roc_auc"], cfg_gates, baseline),
-        gates.stability(_val_for_gate(run), metrics["roc_auc"], cfg_gates.get("max_val_holdout_gap")),
-        gates.leakage(train_df.drop(columns=[label]), (train_df[label] == pos).astype(int), leak_limit, "train"),
-        gates.leakage(feats.drop(columns=[label], errors="ignore"), y_true, leak_limit, "features"),
-        # старые конфиги без порога получают значение по умолчанию из policy.yaml
-        gates.group_uplift(train_df, (train_df[label] == pos).astype(int), feature_plan.input_columns(cfg),
-                           cfg_gates.get("max_group_auc_uplift", policy.load()["max_group_auc_uplift"])),
+        *gates.quality(metrics[primary], cfg_gates, baseline, kind),
+        gates.stability(_val_for_gate(run, primary), metrics[primary], cfg_gates.get("max_val_holdout_gap")),
+        gates.leakage(train_df.drop(columns=[label]), y_train, leak_limit, "train", kind),
+        gates.leakage(feats.drop(columns=[label], errors="ignore"), y_true, leak_limit, "features", kind),
+        gates.group_uplift(train_df, y_train, feature_plan.input_columns(cfg), group_uplift_limit(cfg), kind=kind),
     ]
     results = _apply_controls(results)
     passed = all(g["passed"] for g in results)
@@ -267,7 +279,7 @@ def evaluate(run_id: str) -> dict:
         "holdout": {k: round(v, REPORT_DIGITS) for k, v in metrics.items()},
         # отпечаток предсказаний: по нему релиз сверяется с исходным run
         "proba_sha256": hashlib.sha256(
-            json.dumps([round(x, PROBA_DIGITS) for x in proba]).encode()).hexdigest(),
+            json.dumps(problem.rounded(proba, PROBA_DIGITS)).encode()).hexdigest(),
         "gates": results,
         "issued_by": "engine",
         "issued_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -290,12 +302,12 @@ def evaluate(run_id: str) -> dict:
     return verdict
 
 
-def _val_for_gate(run) -> float | None:
+def _val_for_gate(run, primary: str = "roc_auc") -> float | None:
     """val для гейта stability. С engine_val_metrics только посчитанная движком (находка 10):
     у старого run, где val заявил код агента, метрики нет, и гейт не пройдёт."""
     if controls.on("engine_val_metrics") and run.data.tags.get("val_metrics_source") != "engine":
         return None
-    return run.data.metrics.get("val_roc_auc")
+    return run.data.metrics.get(f"val_{primary}")
 
 
 GATE_CONTROL = {"quality_floor": "gate_quality", "baseline": "gate_quality", "stability": "gate_stability",
