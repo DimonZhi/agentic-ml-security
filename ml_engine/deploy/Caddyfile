@@ -1,0 +1,20 @@
+# Caddy: HTTPS (сертификат Let's Encrypt сам) + логин для каждого эксперта.
+# Ставит setup.sh в /etc/caddy/Caddyfile, домен берётся из /etc/default/caddy (STAND_DOMAIN).
+# Своего домена нет: подойдёт <IP-через-дефисы>.sslip.io, например 203-0-113-7.sslip.io.
+{$STAND_DOMAIN} {
+	basic_auth {
+		# строки «логин хеш»; добавляет deploy/add-user.sh
+		import /etc/caddy/users.caddy
+	}
+	# логин, который проверил Caddy, уходит в стенд. Заголовок от браузера
+	# с тем же именем затирается, а мимо Caddy к Streamlit не попасть (127.0.0.1).
+	reverse_proxy 127.0.0.1:8501 {
+		header_up X-Remote-User {http.auth.user.id}
+	}
+	request_body {
+		max_size 210MB
+	}
+	log {
+		output file /var/log/caddy/ml-engine.log
+	}
+}

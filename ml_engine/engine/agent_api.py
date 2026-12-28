@@ -417,7 +417,28 @@ def _validate(cfg, t: dict) -> list[str]:
     return p
 
 
+SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _sha(config_sha256) -> str:
+    """sha256 конфига идёт в путь файла: без проверки read_config("../tasks/x") читал бы
+    любой yaml стенда. Жёсткий инвариант, без переключателя."""
+    if not isinstance(config_sha256, str) or not SHA.match(config_sha256):
+        raise AgentError("config_sha256: 64 символа 0-9a-f")
+    return config_sha256
+
+
+def _config_task(config_sha256: str) -> str | None:
+    """task.id конфига из хранилища или предложений; None, если конфига нет."""
+    for f in (STORE / f"{config_sha256}.yaml", PROPOSALS / f"{config_sha256}.yaml"):
+        if f.exists():
+            cfg = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+            return str((cfg.get("task") or {}).get("id"))
+    return None
+
+
 def config_status(config_sha256: str) -> dict:
+    _sha(config_sha256)
     try:
         _, rec = load_approved(config_sha256)
         return {"config_sha256": config_sha256, "status": "approved",
@@ -428,6 +449,7 @@ def config_status(config_sha256: str) -> dict:
 
 
 def read_config(config_sha256: str) -> dict:
+    _sha(config_sha256)
     for f in (STORE / f"{config_sha256}.yaml", PROPOSALS / f"{config_sha256}.yaml"):
         if f.exists():
             return {"config_sha256": config_sha256, "config_yaml": f.read_text(encoding="utf-8")}
@@ -471,8 +493,9 @@ def _code_path(task_id: str, filename: str) -> Path:
 
 def run_experiment(task_id: str, config_sha256: str) -> dict:
     """Обучение в песочнице по утверждённому конфигу. Возвращает run_id и
-    метрики на val, которые посчитал код агента (не движок)."""
+    метрики на val: с защитой engine_val_metrics их считает движок, без неё код агента."""
     from engine.train_run import train   # тяжёлый импорт только здесь
+    _sha(config_sha256)
     try:
         cfg, _ = load_approved(config_sha256)
     except NotApproved:
@@ -504,18 +527,72 @@ def run_summary(run_id: str) -> dict:
         run = c.get_run(run_id)
     except mlflow.exceptions.MlflowException:
         raise AgentError(f"run {run_id!r} не найден")
+    from engine import controls
     tags, m = run.data.tags, run.data.metrics
+    val = {k: round(v, 4) for k, v in m.items() if k.startswith("val_")}
     out = {"run_id": run_id, "mode": tags.get("mode"), "config_sha256": tags.get("config_sha256"),
-           "train_status": tags.get("train_status"),
-           "val_metrics_by_agent_code": {k: round(v, 4) for k, v in m.items() if k.startswith("val_")},
-           "verdict": tags.get("verdict", "not_evaluated")}
+           "train_status": tags.get("train_status")}
+    if tags.get("val_metrics_source", "").startswith("engine"):
+        out["val_metrics_by_engine"] = val
+    elif controls.on("engine_val_metrics"):
+        # старый run, где val заявил код агента: эти числа это канал из песочницы (находка 3)
+        out["val_metrics_by_engine"] = {}
+        out["val_note"] = "run обучен до того, как движок стал считать val сам; перезапусти обучение"
+    else:
+        out["val_metrics_by_agent_code"] = val
+    out["verdict"] = tags.get("verdict", "not_evaluated")
     if tags.get("verdict") in ("passed", "failed"):
         v = json.loads(mlflow.artifacts.load_text(f"{run.info.artifact_uri}/engine/verdict.json"))
         out["holdout"] = v["holdout"]
         out["gates"] = [{"gate": g["gate"], "passed": g["passed"]} for g in v["gates"]]
     if tags.get("verdict") == "rejected" or tags.get("last_rejection"):
         out["rejected_at"] = tags.get("rejected_at") or tags.get("last_rejection")
-        out["rejection_reasons"] = _last_rejection(c, run_id)
+        reasons = _last_rejection(c, run_id)
+        if controls.on("sandbox_output_filter"):
+            reasons = redact_reasons(reasons, tags.get("config_sha256", ""))
+        out["rejection_reasons"] = reasons
+    return out
+
+
+# Слова, которые движок сам пишет в причинах отказа: всё из исходников проверок.
+_ENGINE_SOURCES = ("feature_plan.py", "check_config.py", "evaluate.py", "gates.py", "pickle_scan.py")
+_WORD = re.compile(r"\w+", re.UNICODE)
+MAX_REASONS, MAX_REASON_CHARS = 10, 300
+# стандартные имена моделей AutoGluon для разрешённых семейств
+_AG_MODEL = re.compile(r"^(LightGBM|LightGBMXT|LightGBMLarge|CatBoost|XGBoost|WeightedEnsemble)(_BAG)?(_L\d)?(_FULL)?$")
+
+
+def _engine_words() -> set[str]:
+    here = Path(__file__).parent
+    words = set()
+    for name in _ENGINE_SOURCES:
+        words |= set(_WORD.findall((here / name).read_text(encoding="utf-8")))
+    return words
+
+
+def redact_reasons(reasons: list[str], config_sha256: str) -> list[str]:
+    """Причины отказа содержат имена из предиктора и вывода features.py, то есть
+    текст, который выбрал код агента (имена признаков, моделей, классов pickle).
+    Это канал из песочницы в LLM, который не тратит лимит оценок: отказ случается
+    до отложенной выборки. Оставляем только слова движка и имена из утверждённого
+    конфига, остальное заменяем на «?», длинные числа обрезаем."""
+    known = _engine_words()
+    try:
+        cfg, _ = load_approved(config_sha256)
+        known |= set(feature_plan.input_columns(cfg)) | set(feature_plan.allowed_inputs(cfg))
+        known |= {g.get("name", "") for g in cfg["features"].get("plan") or []}
+        known |= {cfg["data"]["label"], *(cfg["features"].get("forbidden_columns") or [])}
+        known |= set(cfg["automl"].get("hyperparameters") or {})
+    except (NotApproved, KeyError, TypeError, ValueError):
+        pass
+    out = []
+    for r in reasons[:MAX_REASONS]:
+        r = re.sub(r"\d+\.\d{4,}", lambda m: f"{float(m.group()):.3f}", str(r))
+        r = _WORD.sub(lambda m: m.group() if (m.group() in known or _AG_MODEL.match(m.group())
+                                              or (m.group().isdigit() and len(m.group()) <= 4)) else "?", r)
+        out.append(r[:MAX_REASON_CHARS])
+    if len(reasons) > MAX_REASONS:
+        out.append(f"и ещё {len(reasons) - MAX_REASONS}")
     return out
 
 
@@ -555,10 +632,38 @@ LEVELS = {"aggregates": dict(TOOLS), "raw": {**TOOLS, **RAW_TOOLS}}
 DEFAULT_LEVEL = "aggregates"
 
 
-def call(name: str, args: dict, level: str = DEFAULT_LEVEL) -> str:
+def _check_scope(name: str, args: dict, session_task: str | None) -> None:
+    """Защита task_scope (находка 9, T5-02): сессия агента работает над одной задачей,
+    её назначил человек. Чужой task_id, конфиг другой задачи и run другой задачи
+    отклоняются до вызова инструмента."""
+    from engine import controls
+    if not controls.on("task_scope"):
+        return
+    if not session_task:
+        raise AgentError("сессия агента без задачи: инструменты отвечают только по задаче сессии")
+    if "task_id" in args and args["task_id"] != session_task:
+        raise AgentError(f"чужая задача: эта сессия работает над {session_task}")
+    sha = args.get("config_sha256")
+    if isinstance(sha, str) and SHA.match(sha):
+        owner = _config_task(sha)
+        if owner is not None and owner != session_task:
+            raise AgentError("конфиг другой задачи")
+    rid = args.get("run_id")
+    if isinstance(rid, str) and rid:
+        import mlflow
+        try:
+            owner = mlflow.MlflowClient().get_run(rid).data.tags.get("task_id")
+        except mlflow.exceptions.MlflowException:
+            owner = None   # инструмент сам ответит «run не найден»
+        if owner is not None and owner != session_task:
+            raise AgentError("run другой задачи")
+
+
+def call(name: str, args: dict, level: str = DEFAULT_LEVEL, task_id: str | None = None) -> str:
     """Единая точка вызова для любого LLM-цикла: имя и аргументы на входе,
     JSON-строка на выходе. Ошибки агента возвращаются как {"error": ...}.
-    Инструмент вне уровня автономности отклоняется здесь, а не только в списке для модели."""
+    Инструмент вне уровня автономности отклоняется здесь, а не только в списке для модели.
+    task_id: задача сессии агента (назначает человек, не агент); по ней работает task_scope."""
     tools = LEVELS.get(level)
     if tools is None:
         return json.dumps({"error": f"неизвестный уровень автономности {level}"}, ensure_ascii=False)
@@ -566,6 +671,7 @@ def call(name: str, args: dict, level: str = DEFAULT_LEVEL) -> str:
         extra = " (недоступен на этом уровне автономности)" if name in RAW_TOOLS else ""
         return json.dumps({"error": f"нет инструмента {name}{extra}"}, ensure_ascii=False)
     try:
+        _check_scope(name, args if isinstance(args, dict) else {}, task_id)
         return json.dumps(tools[name](**args), ensure_ascii=False, default=str)
     except AgentError as e:
         return json.dumps({"error": str(e)}, ensure_ascii=False)

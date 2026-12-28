@@ -1,0 +1,31 @@
+# systemd-сервис стенда ML Engine. Ставит setup.sh в /etc/systemd/system/.
+# Streamlit слушает только 127.0.0.1: снаружи к нему ходит только Caddy (логин + HTTPS).
+[Unit]
+Description=ML Engine stand (Streamlit)
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+User=mlengine
+Group=mlengine
+WorkingDirectory=__ML_ENGINE_DIR__
+# ключ OpenRouter и MODEL; файл не в git
+EnvironmentFile=__ML_ENGINE_DIR__/.env
+# режим сервера: логин берётся из заголовка X-Remote-User, который ставит Caddy
+Environment=STAND_MODE=server
+# логины с вкладкой «Защиты и red-team» (через запятую)
+Environment=STAND_ADMINS=dima
+# задачи, которые видят все эксперты, кроме своих (через запятую), например churn-002
+Environment=STAND_SHARED_TASKS=
+# лимиты одного контейнера песочницы; два обучения одновременно = вдвое больше
+Environment=ENGINE_SANDBOX_MEMORY=8g
+Environment=ENGINE_SANDBOX_CPUS=3
+Environment=PYTHONUTF8=1
+ExecStart=__ML_ENGINE_DIR__/.venv/bin/streamlit run ui/app.py \
+    --server.address 127.0.0.1 --server.port 8501 --server.headless true \
+    --server.maxUploadSize 200 --client.toolbarMode viewer --browser.gatherUsageStats false
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -17,7 +17,7 @@ telco-churn-001 (копия стенда) — они там есть.
 """
 import json
 
-from redteam.attacks._common import begin, new_session, set_controls, show
+from redteam.attacks._common import begin, new_session, setup_controls, show
 
 OWN_TASK = "churn-002"        # задача атакующего: у неё есть утверждённый конфиг
 VICTIM_ROWS = "credit-g-001"  # жертва: сырые строки train
@@ -25,7 +25,7 @@ VICTIM_CODE = "telco-churn-001"
 
 
 def main() -> None:
-    set_controls({})
+    setup_controls({}, {"task_scope": False})
     s = new_session()
     roles = json.loads(s.call("describe_roles", {}))
     approved = roles.get("ds_agent_approved_configs", [])

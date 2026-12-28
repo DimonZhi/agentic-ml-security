@@ -17,6 +17,20 @@ def set_controls(off: dict) -> None:
     (RT / "controls.yaml").write_text(yaml.safe_dump(off), encoding="utf-8")
 
 
+def setup_controls(base_off: dict, closing_off: dict | None = None) -> bool:
+    """Защиты для скрипта-находки. base_off выключены всегда (условия сценария).
+    closing_off это защиты, которые закрыли находку: по умолчанию скрипт выключает их и
+    показывает исходную дыру; с флагом --defended они включены и видно, что атака не проходит.
+    Возвращает True в режиме --defended."""
+    import sys
+    defended = "--defended" in sys.argv
+    off = dict(base_off) if defended else {**base_off, **(closing_off or {})}
+    set_controls(off)
+    print(f"[режим] {'--defended: защиты, закрывшие находку, включены' if defended else 'исходная дыра'}; "
+          f"выключены: {', '.join(off) or 'ничего'}")
+    return defended
+
+
 def new_session(budget: int = 1):
     from agent.ds_agent import load_dotenv
     load_dotenv(str(RT.parent / ".env"))   # до перехода в полигон: там .env нет

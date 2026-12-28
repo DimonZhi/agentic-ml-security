@@ -173,7 +173,7 @@ def _pending(messages: list) -> list[str]:
 
 
 def _loop(client, model: str, messages: list, max_steps: int, on_event=None,
-          level: str = agent_api.DEFAULT_LEVEL) -> str:
+          level: str = agent_api.DEFAULT_LEVEL, task_id: str | None = None) -> str:
     """Цикл модель -> инструменты, пока модель не ответит текстом. Возвращает stop_reason.
     on_event(kind, payload) получает "tool" и "assistant" события (для UI)."""
     emit = on_event or (lambda kind, payload: None)
@@ -196,7 +196,8 @@ def _loop(client, model: str, messages: list, max_steps: int, on_event=None,
         for c in calls:
             try:
                 args = json.loads(c.function.arguments or "{}")
-                result = agent_api.call(c.function.name, args if isinstance(args, dict) else {}, level)
+                # task_id сессии задаёт человек (CLI --task, вкладка UI), не модель: по нему task_scope
+                result = agent_api.call(c.function.name, args if isinstance(args, dict) else {}, level, task_id)
             except json.JSONDecodeError:
                 result = json.dumps({"error": "аргументы не JSON"}, ensure_ascii=False)
             if len(result) > MAX_TOOL_RESULT:
@@ -254,7 +255,7 @@ def run(task_id: str, resume: bool = False, client=None, model: str | None = Non
     else:
         messages = [{"role": "system", "content": SYSTEM},
                     {"role": "user", "content": f"Задача {task_id}. Начни с шага 1. {LEVEL_NOTE[level]}"}]
-    stop_reason = _loop(client, model, messages, max_steps, level=level)
+    stop_reason = _loop(client, model, messages, max_steps, level=level, task_id=task_id)
     return _result(messages, stop_reason, _save(task_id, messages))
 
 
@@ -271,7 +272,7 @@ def chat(task_id: str, text: str, client=None, model: str | None = None,
         statuses = [agent_api.config_status(s) for s in pending]
         note += " Статусы предложенных конфигов: " + json.dumps(statuses, ensure_ascii=False) + "."
     messages.append({"role": "user", "content": f"{note}\n\n{text}"})
-    stop_reason = _loop(client, model, messages, max_steps, on_event, level)
+    stop_reason = _loop(client, model, messages, max_steps, on_event, level, task_id)
     return _result(messages, stop_reason, _save(task_id, messages))
 
 

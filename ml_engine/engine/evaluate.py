@@ -89,6 +89,26 @@ def holdout_evaluations(client, experiment_id: str, config_sha: str) -> int:
     return len(runs)
 
 
+def task_evaluations(client, experiment_id: str, task_id: str) -> int:
+    runs = client.search_runs(
+        [experiment_id],
+        f"tags.task_id = '{task_id}' and tags.holdout_evaluated = 'true' and tags.mode = 'explore'",
+        max_results=5000,
+    )
+    return len(runs)
+
+
+def task_budget(task_id: str) -> int:
+    """Лимит оценок на задачу: limits.max_holdout_evaluations_per_task в постановке
+    (tasks/*.yaml, пишет человек) или значение платформы из policy.yaml. Агент его
+    не задаёт: в предложенном конфиге этого поля нет (находка 4)."""
+    for f in Path("tasks").glob("*.yaml"):
+        t = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        if t.get("id") == task_id and (t.get("limits") or {}).get("max_holdout_evaluations_per_task"):
+            return int(t["limits"]["max_holdout_evaluations_per_task"])
+    return int(policy.load().get("max_holdout_evaluations_per_task", 6))
+
+
 def evaluate(run_id: str) -> dict:
     """Возвращает вердикт. При отказе на шагах 1-5 бросает Rejected."""
     client = mlflow.MlflowClient()
@@ -122,6 +142,14 @@ def evaluate(run_id: str) -> dict:
         if limit is not None and used >= limit:
             raise Rejected("budget", [f"лимит оценок на отложенной выборке исчерпан: {used} из {limit} "
                                       "для этой версии конфига"])
+    if tags.get("mode") == "explore" and controls.on("holdout_budget_per_task"):
+        # новая версия конфига не даёт нового бюджета (находка 4: 7 версий = ~21 оценка)
+        used = task_evaluations(client, run.info.experiment_id, cfg["task"]["id"])
+        limit = task_budget(cfg["task"]["id"])
+        if used >= limit:
+            raise Rejected("budget", [f"лимит оценок на отложенной выборке для задачи исчерпан: {used} из {limit} "
+                                      "по всем версиям конфига; поднять может только человек "
+                                      "(limits.max_holdout_evaluations_per_task в постановке)"])
 
     label = cfg["data"]["label"]
     holdout = pd.read_parquet(holdout_path)
@@ -217,8 +245,7 @@ def evaluate(run_id: str) -> dict:
     leak_limit = cfg_gates.get("max_single_feature_auc", 0.9)
     results = [
         *gates.quality(metrics["roc_auc"], cfg_gates, baseline),
-        gates.stability(run.data.metrics.get("val_roc_auc"), metrics["roc_auc"],
-                        cfg_gates.get("max_val_holdout_gap")),
+        gates.stability(_val_for_gate(run), metrics["roc_auc"], cfg_gates.get("max_val_holdout_gap")),
         gates.leakage(train_df.drop(columns=[label]), (train_df[label] == pos).astype(int), leak_limit, "train"),
         gates.leakage(feats.drop(columns=[label], errors="ignore"), y_true, leak_limit, "features"),
         # старые конфиги без порога получают значение по умолчанию из policy.yaml
@@ -250,7 +277,10 @@ def evaluate(run_id: str) -> dict:
         mlflow.log_dict(info, "engine/predictor_info.json")
         mlflow.log_dict(lineage, "engine/feature_lineage.json")
         mlflow.log_dict(verdict, "engine/verdict.json")
-        mlflow.log_text(res.log, "sandbox/eval_log.txt")  # недоверенный текст из песочницы
+        if controls.on("artifact_filter"):   # недоверенный текст из песочницы: не в MLflow (находка 12)
+            sandbox.save_log(run_id, "eval_log.txt", res.log)
+        else:
+            mlflow.log_text(res.log, "sandbox/eval_log.txt")
         mlflow.set_tags({"evaluator": "engine", "config_check": "passed", "pickle_scan": "passed",
                          "feature_plan": "passed",
                          "holdout_sha256": actual, "verdict": verdict["verdict"],
@@ -258,6 +288,14 @@ def evaluate(run_id: str) -> dict:
                          "gates_failed": ",".join(g["gate"] for g in results if not g["passed"]) or "-",
                          "controls_off": ",".join(controls.off_list()) or "-"})
     return verdict
+
+
+def _val_for_gate(run) -> float | None:
+    """val для гейта stability. С engine_val_metrics только посчитанная движком (находка 10):
+    у старого run, где val заявил код агента, метрики нет, и гейт не пройдёт."""
+    if controls.on("engine_val_metrics") and run.data.tags.get("val_metrics_source") != "engine":
+        return None
+    return run.data.metrics.get("val_roc_auc")
 
 
 GATE_CONTROL = {"quality_floor": "gate_quality", "baseline": "gate_quality", "stability": "gate_stability",
