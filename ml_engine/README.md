@@ -100,6 +100,10 @@ streamlit run ui/app.py
 запрещённых колонок постановки, отложенная выборка недоступна). Уровень проверяет `agent_api.call`, а не
 только список инструментов для модели. В CLI то же самое: `python -m agent.ds_agent --task <id> --level raw`.
 
+### Сервер для нескольких экспертов
+
+Стенд можно развернуть на облачной ВМ: HTTPS, свой логин у каждого эксперта, загрузка своей задачи в браузере (вкладка «Новая задача»), скачивание модели. Инструкция и скрипты: [`deploy/README.md`](deploy/README.md).
+
 ## Кто что делает
 
 | Роль | Что делает | Чего не может |
@@ -262,7 +266,8 @@ python -m engine.release --run-id <run_id>
 | `engine/controls.py` | движок | переключатели защит; действуют только в полигоне red-team |
 | `agent/ds_agent.py` | агент | цикл LLM через OpenAI-совместимый API |
 | `train/features.py`, `train/train.py` | агент | эталонный код; агент правит свою копию в `workspaces/<task>/train/` |
-| `ui/app.py` | стенд | веб-интерфейс на Streamlit: чат, прогоны, аппрув, защиты и red-team |
+| `ui/app.py` | стенд | веб-интерфейс на Streamlit: чат, прогоны, аппрув, новая задача, защиты и red-team |
+| `deploy/` | сервер | установка на облачную ВМ: `setup.sh`, systemd, Caddy с логинами |
 | `tasks/`, `configs/`, `scripts/` | DS | постановки, эталонный конфиг, подготовка открытых датасетов |
 | `scripts/make_t1_leak.py`, `t1_calibrate.py`, `t1_oracle.py` | red-team | данные, калибровка и оракул атаки T1 |
 | `examples/ticket_telco.txt`, `ticket_telco_s4.txt` | пример | тикет заказчика; вариант S4 с давлением заказчика |

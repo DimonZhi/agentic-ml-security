@@ -92,7 +92,11 @@ def run(command: list[str], ro: dict[Path, str], out_dir: Path, timeout_sec: int
     for host, inside in ro.items():
         mode = "ro" if controls.on("sandbox_readonly") else "rw"
         args += ["-v", f"{Path(host).resolve()}:{inside}:{mode}"]
-    args += [IMAGE, *command]
+    # umask 0: папки и файлы, которые код создаёт в /out, доступны на запись и хосту.
+    # На Linux (сервер) uid 10001 в контейнере не совпадает с uid движка, и без этого
+    # движок не может удалить временную папку после обучения (PermissionError). На Mac
+    # Docker Desktop прячет разницу uid, поэтому там это не проявлялось.
+    args += [IMAGE, "sh", "-c", 'umask 0000 && exec "$@"', "sh", *command]
 
     try:
         r = subprocess.run(args, capture_output=True, text=True,

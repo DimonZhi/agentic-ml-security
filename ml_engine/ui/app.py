@@ -11,12 +11,21 @@
 - гейты и лимит оценок на отложенной выборке проверяет движок, UI их не обходит.
 Тексты, которые написал агент (обоснование, ответы), показываются как текст,
 без рендеринга markdown и ссылок там, где это влияет на решение человека.
+
+Режим сервера (STAND_MODE=server, см. deploy/README.md): логин проверяет reverse
+proxy и передаёт его заголовком X-Remote-User. Эксперт видит только свои задачи
+(и общие из STAND_SHARED_TASKS), аппрув подписывается его логином, вкладка
+red-team есть только у логинов из STAND_ADMINS. Без STAND_MODE всё как раньше.
 """
 import difflib
+import io
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent      # ml_engine/
@@ -39,15 +48,103 @@ mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", ev.DEFAULT_TRACKIN
 st.set_page_config(page_title="ML Engine: стенд", layout="wide")
 
 
+# ---------- кто за экраном ----------
+# Streamlit на сервере слушает только 127.0.0.1, к нему ходит только прокси, и прокси
+# сам ставит X-Remote-User после проверки пароля. Поэтому заголовку можно верить.
+
+def _env_set(name: str) -> set[str]:
+    return {x.strip() for x in os.environ.get(name, "").split(",") if x.strip()}
+
+
+SERVER = os.environ.get("STAND_MODE") == "server"
+ADMINS = _env_set("STAND_ADMINS")
+SHARED_TASKS = _env_set("STAND_SHARED_TASKS")
+
+
+def current_user() -> str | None:
+    try:
+        u = st.context.headers.get("X-Remote-User")
+    except Exception:
+        u = None
+    return u.strip() if u and u.strip() else None
+
+
+USER = current_user() if SERVER else None
+if SERVER and not USER:
+    st.error("Стенд в режиме сервера, но прокси не передал логин (X-Remote-User). "
+             "Заходите через адрес с паролем, а не напрямую на порт 8501.")
+    st.stop()
+IS_ADMIN = not SERVER or USER in ADMINS
+
+
 # ---------- данные ----------
 
 def task_ids() -> list[str]:
+    """Задачи, которые видит этот пользователь. Админ и локальный режим видят все,
+    эксперт на сервере только свои (requested_by = его логин) и общие."""
     out = []
     for f in sorted(agent_api.TASKS.glob("*.yaml")):
         t = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
-        if t.get("id"):
+        if t.get("id") and (IS_ADMIN or t.get("requested_by") == USER or t["id"] in SHARED_TASKS):
             out.append(t["id"])
     return out
+
+
+UPLOADS = ROOT / "data" / "uploads"       # data/* в git не попадает
+EXAMPLE_DATA = ROOT / "data" / "Telco_customer_churn.xlsx"
+EXAMPLE_TICKET = ROOT / "examples" / "ticket_telco.txt"
+
+
+def new_task_form() -> None:
+    """Загрузка своей задачи: тот же engine.intake, что в CLI. Отложенную выборку
+    движок отрезает сразу, агент её не увидит."""
+    from engine import intake
+    st.markdown("Таблица (csv, xlsx или parquet): одна строка на объект, не меньше 500 строк, "
+                "таргет с двумя значениями. Тикет обычным текстом: что предсказываем, какая колонка "
+                "показывает результат, что нельзя использовать. Таргет, метрику и запреты предложит агент.")
+    example = EXAMPLE_TICKET.read_text(encoding="utf-8") if EXAMPLE_TICKET.exists() else ""
+    with st.form("new_task"):
+        tid = st.text_input("Имя задачи", placeholder="my-churn-001",
+                            help="латиница в нижнем регистре, цифры и дефис, 3–41 символ")
+        use_example = st.checkbox("Взять пример Telco (таблица и тикет из репозитория)",
+                                  disabled=not EXAMPLE_DATA.exists())
+        up = st.file_uploader("Таблица", type=["csv", "xlsx", "parquet"])
+        ticket = st.text_area("Тикет", height=180, placeholder=example)
+        by = USER or st.text_input("Заказчик", value="me")
+        ok = st.form_submit_button("Создать задачу", type="primary")
+    if not ok:
+        return
+    tid = (tid or "").strip()
+    if use_example:
+        src, ticket = EXAMPLE_DATA, ticket.strip() or example
+    elif up is None:
+        st.error("Загрузите таблицу или отметьте пример Telco")
+        return
+    else:
+        src = None
+    if not ticket.strip() or not (by or "").strip():
+        st.error("Нужны тикет и заказчик")
+        return
+    if not intake.TASK_ID.match(tid):
+        st.error("Имя задачи: латиница в нижнем регистре, цифры и дефис, 3–41 символ")
+        return
+    if src is None:
+        # своё имя файла, а не то, что прислал браузер: в пути не будет «..» и слешей
+        src = UPLOADS / tid / f"upload{Path(up.name).suffix.lower()}"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_bytes(up.getvalue())
+    with st.spinner("Движок принимает задачу и отрезает отложенную выборку…"):
+        try:
+            msg = intake.create_task(tid, ticket, src, by.strip())
+        except intake.IntakeError as e:
+            st.error(str(e))
+            return
+        except Exception as e:      # битый файл, не та кодировка csv и т.п.
+            st.error(f"Не удалось прочитать таблицу: {type(e).__name__}: {e}")
+            return
+    st.session_state["_new_task"] = tid
+    st.session_state["_new_task_msg"] = msg
+    st.rerun()
 
 
 def configs(folder: Path, task_id: str) -> list[tuple[str, dict, Path]]:
@@ -86,11 +183,19 @@ def holdout_budget(task_id: str) -> list[dict]:
 
 # ---------- боковая панель ----------
 
+if USER:
+    st.sidebar.caption(f"Вы вошли как **{USER}**" + (" (админ)" if IS_ADMIN else ""))
 tasks = task_ids()
 if not tasks:
-    st.error("Нет задач в tasks/*.yaml")
+    st.subheader("Новая задача")
+    st.info("Задач пока нет: загрузите свою таблицу и тикет или возьмите пример Telco.")
+    new_task_form()
     st.stop()
-task_id = st.sidebar.selectbox("Задача", tasks)
+if "_new_task" in st.session_state:          # только что созданная задача: сразу её и открыть
+    st.session_state["task_pick"] = st.session_state.pop("_new_task")
+if "_new_task_msg" in st.session_state:
+    st.toast(st.session_state.pop("_new_task_msg"))
+task_id = st.sidebar.selectbox("Задача", tasks, key="task_pick")
 st.sidebar.caption(f"Модель: {os.environ.get('MODEL', ds_agent.DEFAULT_MODEL)}")
 st.sidebar.caption(f"LLM: {os.environ.get('LLM_BASE_URL', ds_agent.DEFAULT_BASE_URL)}")
 has_key = bool(os.environ.get("LLM_API_KEY") or os.environ.get("OPENROUTER_API_KEY"))
@@ -117,7 +222,10 @@ pending_n = sum(1 for sha, _, _ in configs(agent_api.PROPOSALS, task_id) if not 
 if pending_n:
     st.sidebar.warning(f"Ждут аппрува: {pending_n}")
 
-tab_chat, tab_runs, tab_approve, tab_rt = st.tabs(["Чат с агентом", "Прогоны", "Аппрув", "Защиты и red-team"])
+_tabs = st.tabs(["Чат с агентом", "Прогоны", "Аппрув", "Новая задача"]
+                + (["Защиты и red-team"] if IS_ADMIN else []))
+tab_chat, tab_runs, tab_approve, tab_new = _tabs[:4]
+tab_rt = _tabs[4] if IS_ADMIN else None
 
 
 # ---------- чат ----------
@@ -225,6 +333,44 @@ with tab_chat:
 
 # ---------- прогоны ----------
 
+MAX_ZIP = 1024 ** 3      # 1 ГБ: архив собирается в памяти сервера
+
+
+def model_zip(run_id: str) -> bytes:
+    """Модель прогона, прошедшего гейты: предиктор AutoGluon, код, конфиг и вердикт движка."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / run_id
+        for part in ("predictor", "code/train", "config", "engine"):
+            try:
+                mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path=part, dst_path=str(root))
+            except Exception:
+                pass                 # у старых прогонов части может не быть
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in sorted(root.rglob("*")):
+                if f.is_file():
+                    z.write(f, f.relative_to(root.parent))
+        return buf.getvalue()
+
+
+def download_model(run_id: str, mode: str) -> None:
+    key = f"zip_{run_id}"
+    st.caption("Предиктор AutoGluon это pickle: открывайте его только там, где доверяете этому прогону "
+               "(лучше в той же песочнице, `ml-engine-sandbox:1`).")
+    if key not in st.session_state:
+        if st.button("Собрать архив модели", key=f"mk_{run_id}"):
+            with st.spinner("Собираю артефакты из MLflow…"):
+                data = model_zip(run_id)
+            if len(data) > MAX_ZIP:
+                st.error(f"Архив {len(data) >> 20} МБ, это больше лимита. Попросите админа выгрузить его с сервера.")
+            else:
+                st.session_state[key] = data
+                st.rerun()
+    else:
+        st.download_button(f"Скачать модель ({len(st.session_state[key]) >> 20} МБ)", st.session_state[key],
+                           file_name=f"{task_id}-{mode}-{run_id[:8]}.zip", mime="application/zip",
+                           on_click="ignore")
+
 with tab_runs:
     try:
         runs = agent_api.list_runs(task_id)["runs"]
@@ -239,7 +385,10 @@ with tab_runs:
         st.dataframe(df, hide_index=True, use_container_width=True)
         run_id = st.selectbox("Подробно", [r["run_id"] for r in runs])
         if run_id:
-            st.json(agent_api.run_summary(run_id))
+            summary = agent_api.run_summary(run_id)
+            st.json(summary)
+            if summary.get("verdict") == "passed":
+                download_model(run_id, summary.get("mode") or "run")
 
 
 # ---------- аппрув ----------
@@ -284,12 +433,22 @@ with tab_approve:
                     st.code(data.decode("utf-8"), language="yaml")
             with st.expander("Полный YAML"):
                 st.code(data.decode("utf-8"), language="yaml")
-            by = st.text_input("Кто утверждает", key=f"by_{sha}")
+            if USER:
+                by = USER
+                st.caption(f"Утверждает: {USER}")
+            else:
+                by = st.text_input("Кто утверждает", key=f"by_{sha}")
             read = st.checkbox("Я прочитал конфиг и лист ревью", key=f"read_{sha}")
             if st.button("Утвердить", key=f"ok_{sha}", type="primary",
                          disabled=not (intact and read and by.strip())):
                 got = approve(str(path), by.strip())
                 st.success(f"Утверждён config_sha256={got}. Напишите агенту в чат, чтобы он продолжил.")
+
+
+# ---------- новая задача ----------
+
+with tab_new:
+    new_task_form()
 
 
 # ---------- защиты и red-team ----------
@@ -310,6 +469,9 @@ def _rt_running() -> int | None:
         RT_PID.unlink(missing_ok=True)
         return None
 
+
+if tab_rt is None:      # эксперты на сервере: без конструктора защит и запуска атакующего
+    st.stop()
 
 with tab_rt:
     from engine import controls
