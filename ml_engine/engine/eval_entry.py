@@ -105,7 +105,14 @@ def lineage(cfg: dict) -> None:
             except BaseException:
                 os._exit(1)
         _, status = os.waitpid(pid, 0)
-        return pd.read_pickle(path) if status == 0 and os.path.exists(path) else None
+        # файл удаляем сразу: /tmp песочницы это tmpfs на 2 ГБ, и на большом train
+        # (сотни тысяч строк) копии по числу колонок его переполняли, а движок
+        # принимал нехватку места за падение features.py
+        try:
+            return pd.read_pickle(path) if status == 0 and os.path.exists(path) else None
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
 
     base = call(df, 0)
     if base is None:
